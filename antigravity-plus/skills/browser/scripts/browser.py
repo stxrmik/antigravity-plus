@@ -43,6 +43,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1903,6 +1904,17 @@ def spawn_hub(port: Optional[int] = None, lan: Optional[bool] = None) -> subproc
     return subprocess.Popen(cmd, **kw)
 
 
+def _log_tail(offset: int, lines: int = 8) -> str:
+    """The last `lines` lines hub.log got after `offset`, as text to append to an error ("" when none)."""
+    try:
+        with open(HUB_LOG, "rb") as f:
+            f.seek(offset)
+            got = f.read().decode("utf-8", errors="replace").strip().splitlines()
+    except OSError:
+        return ""
+    return ("\n" + "\n".join(got[-lines:])) if got else ""
+
+
 def ensure_hub(port: Optional[int] = None, lan: Optional[bool] = None) -> Dict[str, Any]:
     """Ensure the background hub is running; return its live /api/status dict."""
     os.makedirs(BROWSER_DIR, exist_ok=True)
@@ -1918,6 +1930,10 @@ def ensure_hub(port: Optional[int] = None, lan: Optional[bool] = None) -> Dict[s
                     os.remove(HUB_JSON)
                 except OSError:
                     pass
+            try:
+                log_from = os.path.getsize(HUB_LOG)
+            except OSError:
+                log_from = 0
             proc = spawn_hub(port=port, lan=lan)
             deadline = time.time() + 10.0
             while time.time() < deadline:
@@ -1927,7 +1943,8 @@ def ensure_hub(port: Optional[int] = None, lan: Optional[bool] = None) -> Dict[s
                 if proc.poll() is not None:
                     break
                 time.sleep(0.05)
-            raise RuntimeError(f"Browser hub failed to start (log: {HUB_LOG})")
+            why = f"it exited with code {proc.returncode}" if proc.poll() is not None else "no answer in 10 s"
+            raise RuntimeError(f"Browser hub failed to start: {why} (log: {HUB_LOG})" + _log_tail(log_from))
         finally:
             compat.unlock(lock_fh)
 
@@ -2050,7 +2067,11 @@ def cmd_hub(args: argparse.Namespace) -> int:
     sub = args.hub_cmd
     if sub == "run":
         lan: Optional[bool] = True if args.lan else (False if args.no_lan else None)
-        return run_hub_foreground(port=args.port, lan=lan)
+        try:
+            return run_hub_foreground(port=args.port, lan=lan)
+        except Exception:  # a detached hub's stderr goes nowhere: hub.log is the only place the reason can be read
+            _log("hub crashed:\n" + traceback.format_exc().rstrip())
+            raise
     if sub == "start":
         lan = True if args.lan else (False if args.no_lan else None)
         try:
