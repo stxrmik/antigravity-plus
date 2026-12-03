@@ -24,6 +24,7 @@ import argparse
 import base64
 import datetime as dt
 import errno
+import faulthandler
 import filecmp
 import hashlib
 import hmac
@@ -1767,7 +1768,30 @@ class HubRequestHandler(http.server.BaseHTTPRequestHandler):
 # --------------------------------------------------------------------------- Hub runner & client API
 
 
+def _watch_start(after: float = 5.0) -> Any:
+    """If the hub isn't serving `after` seconds from now, every thread's stack goes to hub.log: where a start hangs
+    (a detached hub has no stderr). Returns the open log for _start_done(), or None."""
+    try:
+        os.makedirs(BROWSER_DIR, exist_ok=True)
+        fh = open(HUB_LOG, "ab", buffering=0)
+        faulthandler.dump_traceback_later(after, file=fh)
+        return fh
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _start_done(fh: Any) -> None:
+    try:
+        faulthandler.cancel_dump_traceback_later()
+        if fh is not None:
+            fh.close()
+    except (OSError, ValueError):
+        pass
+
+
 def run_hub_foreground(port: Optional[int] = None, lan: Optional[bool] = None) -> int:
+    _log(f"hub starting pid={os.getpid()}")
+    watch = _watch_start()
     cfg = hub_settings()
     use_lan = cfg["lan"] if lan is None else lan
     use_port = cfg["port"] if port is None else port
@@ -1797,6 +1821,7 @@ def run_hub_foreground(port: Optional[int] = None, lan: Optional[bool] = None) -
     hub.write_hub_json()
     hub.start_monitor()
     _log(f"hub started pid={os.getpid()} bind={bind}:{hub.port} lan={use_lan}")
+    _start_done(watch)
 
     def _handle_sig(_signum: int, _frame: Any) -> None:
         threading.Thread(target=srv.shutdown, daemon=True).start()
@@ -1904,7 +1929,7 @@ def spawn_hub(port: Optional[int] = None, lan: Optional[bool] = None) -> subproc
     return subprocess.Popen(cmd, **kw)
 
 
-def _log_tail(offset: int, lines: int = 8) -> str:
+def _log_tail(offset: int, lines: int = 40) -> str:
     """The last `lines` lines hub.log got after `offset`, as text to append to an error ("" when none)."""
     try:
         with open(HUB_LOG, "rb") as f:

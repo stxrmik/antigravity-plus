@@ -1380,6 +1380,12 @@ try:
     detached_pid = int(st_start.get("pid") or 0)
     check("hub start launches detached hub and writes hub.json",
           rc == 0 and st_start.get("ok") and detached_pid > 0 and pid_alive(detached_pid), (rc, out, err))
+    if not st_start.get("ok"):  # the hub's own log says where it stopped (a stack dump when its start hangs)
+        try:
+            with open(B.HUB_LOG, encoding="utf-8", errors="replace") as fh:
+                print("  hub.log:\n    " + "\n    ".join(fh.read().splitlines()[-80:]))
+        except OSError as e:
+            print(f"  hub.log: {e}")
 
     rc, out, err = run_cli("hub", "status", "--json")
     st_stat = json.loads(out) if out.strip() else {}
