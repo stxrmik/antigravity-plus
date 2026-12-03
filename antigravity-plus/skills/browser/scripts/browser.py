@@ -39,6 +39,7 @@ import secrets
 import shutil
 import signal
 import socket
+import socketserver
 import struct
 import subprocess
 import sys
@@ -1449,6 +1450,14 @@ class HubHTTPServer(http.server.ThreadingHTTPServer):
     def __init__(self, server_address: Tuple[str, int], hub: BrowserHub) -> None:
         self.hub = hub
         super().__init__(server_address, HubRequestHandler)
+
+    def server_bind(self) -> None:
+        """http.server's own server_bind asks DNS for the bind address's full name (socket.getfqdn) only to keep it in
+        server_name, which nothing here reads — and on a Mac with a slow resolver (GitHub's macOS runners) that held
+        the detached hub's start for over 10 s."""
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name, self.server_port = str(host), port
 
 
 class HubRequestHandler(http.server.BaseHTTPRequestHandler):

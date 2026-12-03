@@ -378,7 +378,7 @@ try:
     )
 finally:
     rc_proto = cli.close()
-check("server exits cleanly on EOF (protocol suite)", rc_proto == 0 and "Traceback" not in cli.stderr_text(), cli.stderr_text())
+check("server exits cleanly on EOF (protocol suite)", rc_proto == 0 and "Traceback" not in cli.stderr_text(), (rc_proto, cli.stderr_text()))
 
 
 # ------------------------------------------------------------------------------------------------- 4. temp git workspace, memory, lsp_*, quota
@@ -1043,7 +1043,7 @@ finally:
     srv.shutdown()
     srv.server_close()
 
-check("server exits cleanly on EOF (tools suite)", rc_tools == 0 and "Traceback" not in cli2.stderr_text(), cli2.stderr_text())
+check("server exits cleanly on EOF (tools suite)", rc_tools == 0 and "Traceback" not in cli2.stderr_text(), (rc_tools, cli2.stderr_text()))
 check("no fake_lsp daemon left running after stop --all", not lsp_states(), lsp_states())
 
 
@@ -1313,7 +1313,7 @@ try:
     )
 finally:
     rc_mock = cli_mock.close()
-check("mock plugin server exits cleanly on EOF", rc_mock == 0 and "Traceback" not in cli_mock.stderr_text(), cli_mock.stderr_text())
+check("mock plugin server exits cleanly on EOF", rc_mock == 0 and "Traceback" not in cli_mock.stderr_text(), (rc_mock, cli_mock.stderr_text()))
 
 
 # ------------------------------------------------------------------------------------------------- 7. time limits, timeouts, cuts, json=true
@@ -1489,7 +1489,7 @@ try:
     )
 finally:
     rc_rob = cli_rob.close()
-check("robust plugin server exits cleanly on EOF", rc_rob == 0 and "Traceback" not in cli_rob.stderr_text(), cli_rob.stderr_text())
+check("robust plugin server exits cleanly on EOF", rc_rob == 0 and "Traceback" not in cli_rob.stderr_text(), (rc_rob, cli_rob.stderr_text()))
 
 # Without a cap: a helper the script leaves running (holding its stdout) doesn't hold the answer up until the limit
 cli_free = McpClient(os.path.join(robust, "mcp", "server.py"), env=dict(os.environ, MCP_FAKE_DIR=SP))

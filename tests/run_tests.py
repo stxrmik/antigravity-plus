@@ -8,7 +8,8 @@ Works on macOS, Linux and Windows (CI runs all three). Stdlib only, Python 3.8+.
 Tests share nothing (own home, own temp folder, ephemeral ports), so they run side by side: -j N at once
 (default: the number of CPUs, 2–8; -j 1 = one after another, as before). The slowest start first — their last
 times are kept in tests/.durations.json (git-ignored; without it, the biggest files first) — so the run ends
-about when its longest test does. Results print as tests finish; a failure's output follows its line.
+about when its longest test does; on Windows ALONE_ON_WINDOWS run one at a time after the rest. Results print as
+tests finish; a failure's output follows its line.
 """
 from __future__ import annotations
 
@@ -27,6 +28,9 @@ from typing import Dict, List, Tuple
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.join(os.path.dirname(HERE), "antigravity-plus")
 DURATIONS = os.path.join(HERE, ".durations.json")
+# Run one at a time after the rest: side by side with other tests, these failed on Windows CI (a stdio MCP server's
+# exit code on EOF, an idle language server's stop) while they pass there alone and side by side on macOS and Linux
+ALONE_ON_WINDOWS = {"test_mcp", "test_lsp"}
 
 
 def run_one(name: str) -> Tuple[str, bool, float, str]:
@@ -101,13 +105,17 @@ def main() -> int:
                 failed.append(name)
                 print("  " + output.replace("\n", "\n  "), flush=True)
 
+    alone = [n for n in order if os.name == "nt" and n in ALONE_ON_WINDOWS] if jobs > 1 else []
+    together = [n for n in order if n not in alone]
     if jobs == 1:
-        for name in order:
+        for name in together:
             report(*run_one(name))
     else:
         with ThreadPoolExecutor(max_workers=jobs) as pool:
-            for fut in as_completed([pool.submit(run_one, n) for n in order]):
+            for fut in as_completed([pool.submit(run_one, n) for n in together]):
                 report(*fut.result())
+    for name in alone:
+        report(*run_one(name))
     save_durations(took)
     wall = time.time() - started
     print(f"\n{len(names) - len(failed)} of {len(names)} passed in {wall:.0f} s ({jobs} at once)"
