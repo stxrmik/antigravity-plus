@@ -867,8 +867,13 @@ try:
         }
         with open(ag_file, "w", encoding="utf-8") as f:
             json.dump(ag_v2, f)
-        deadline = time.time() + 2.5
-        while time.time() < deadline and not ext_local.hub_states:
+        # The push for the state GET /api/antigravity found above (desktop running) may still be on its way on a slow
+        # runner and land after clear(): wait for the push of the new state, not for the first one that arrives.
+        def _cli_state_pushed() -> bool:
+            return bool(ext_local.hub_states) and ext_local.hub_states[-1].get("antigravity", {}).get("default") == "cli"
+
+        deadline = time.time() + 5.0
+        while time.time() < deadline and not _cli_state_pushed():
             time.sleep(0.05)
         check("monitor pushes hub_state to connected browser when antigravity state changes",
               bool(ext_local.hub_states) and ext_local.hub_states[-1].get("type") == "hub_state"
