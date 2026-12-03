@@ -75,6 +75,7 @@ def run_one(name: str, path: str) -> Tuple[str, bool, float, str]:
                AGP_CLIENT_REFRESH="off",  # no background refresh of the client snapshot (language server)
                AGP_CLIENT_CACHE=os.path.join(home, ".gemini", "antigravity-plus", "client.json"))
     for var in ("ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDE_CODE_SESSION_ID",
+                "ANTIGRAVITY_LS_VERSION", "ANTIGRAVITY_AGENT",  # run by an Antigravity agent: tests set what they need
                 "AGP_AGY"):  # AGP_AGY: another agy for the bridge — a test that wants one sets its fake
         env.pop(var, None)
     started = time.time()

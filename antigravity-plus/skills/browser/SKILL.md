@@ -67,7 +67,10 @@ Prefer the MCP tools `browser_list`, `browser_page`, and `browser_act` when avai
 ## Agent workflow
 
 1. **Discover browsers:** `browser_list` (or `browser.py list`) — see connected browsers (`local`/`remote`, name, IP,
-   open tabs).
+   open tabs). If a command returns `no_browser`, follow its hint:
+   - no local browser paired yet → ask the user to install the extension via `chrome://extensions` → **Developer mode** → **Load unpacked** from `~/.gemini/antigravity-plus/browser/extension` (`%USERPROFILE%\.gemini\antigravity-plus\browser\extension` on Windows);
+   - already paired locally, currently offline → ask the user to open Chrome (auto-reconnects in ~30 s);
+   - a LAN device → `browser.py pair` with the hub address.
 2. **Inspect the page:** `browser_page` with `action="tree"` (`browser.py page --tree`) to get interactive refs
    (`[r12]`, `[r13]`, …), or `action="find"` / `action="text"` / `action="console"` / `action="network"`.
 3. **Act by ref:** `browser_act` (`browser.py act`) — `open`, `click`, `type`, `key`, `scroll`, `hover`, `select`,

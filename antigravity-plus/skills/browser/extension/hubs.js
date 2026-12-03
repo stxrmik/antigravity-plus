@@ -41,9 +41,76 @@ export function hostFromHubAddr(addr) {
   return s.split("/")[0].split(":")[0] || s;
 }
 
-function isLoopbackAddress(addr) {
+export function isLoopbackAddress(addr) {
   const host = hostFromHubAddr(addr).toLowerCase();
   return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+}
+
+export function isLocalHub(hub) {
+  if (!hub) return false;
+  return hub.where === "local" || isLoopbackAddress(hub.address);
+}
+
+function parseVersionParts(v) {
+  return String(v || "")
+    .split(".")
+    .map((part) => {
+      const m = /^\d+/.exec(part.trim());
+      return m ? Number(m[0]) : 0;
+    });
+}
+
+export function isVersionNewer(candidate, current) {
+  if (!candidate || !current) return false;
+  const a = parseVersionParts(candidate);
+  const b = parseVersionParts(current);
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i += 1) {
+    const av = a[i] || 0;
+    const bv = b[i] || 0;
+    if (av !== bv) return av > bv;
+  }
+  return false;
+}
+
+export function selectHubUpdate(hubs, currentVersion) {
+  let localHubKnown = false;
+  let bestLocal = null;
+  let bestRemote = null;
+  for (const h of hubs || []) {
+    if (!h) continue;
+    const local = isLocalHub(h);
+    // this computer has a hub (even one that is down now): its plugin installer keeps this extension's folder
+    if (local) localHubKnown = true;
+    if (h.status !== "connected") continue;
+    if (!h.extensionVersion || !isVersionNewer(h.extensionVersion, currentVersion)) continue;
+    if (local) {
+      if (!bestLocal || isVersionNewer(h.extensionVersion, bestLocal.extensionVersion)) {
+        bestLocal = h;
+      }
+    } else if (!bestRemote || isVersionNewer(h.extensionVersion, bestRemote.extensionVersion)) {
+      bestRemote = h;
+    }
+  }
+  if (bestLocal) {
+    return {
+      version: bestLocal.extensionVersion,
+      source: "local",
+      downloadUrl: "",
+    };
+  }
+  if (localHubKnown) {
+    return { version: "", source: "", downloadUrl: "" };
+  }
+  if (bestRemote) {
+    const base = hubHttpBase(bestRemote.address);
+    return {
+      version: bestRemote.extensionVersion,
+      source: "remote",
+      downloadUrl: base ? `${base}/extension.zip` : "",
+    };
+  }
+  return { version: "", source: "", downloadUrl: "" };
 }
 
 function hubKeyOf(entry) {

@@ -312,11 +312,29 @@
   "menuAllowTabRestrictedHint": {
     "message": "Browser and extension pages cannot be allowed"
   },
-  "toggleAllowJs": {
+  "jsModeLabel": {
     "message": "Allow JavaScript"
   },
-  "toggleAllowJsDesc": {
-    "message": "Allow agents to run JavaScript expressions inside permitted tabs."
+  "jsModeDesc": {
+    "message": "Let agents run JavaScript expressions inside permitted tabs."
+  },
+  "jsModeOff": {
+    "message": "Off"
+  },
+  "jsModeSites": {
+    "message": "Only on these sites"
+  },
+  "jsModeEverywhere": {
+    "message": "Everywhere"
+  },
+  "jsSitesDesc": {
+    "message": "Agents may run JavaScript on these hosts and their subdomains (for example, example.com also matches app.example.com)."
+  },
+  "jsSitePlaceholder": {
+    "message": "localhost:3000 or example.com"
+  },
+  "jsSitesEmpty": {
+    "message": "No JavaScript sites added yet."
   },
   "approvedSitesHeading": {
     "message": "Your approved sites"
@@ -425,6 +443,17 @@
   },
   "updateReadyBanner": {
     "message": "Update ready — press Reload"
+  },
+  "updateRemoteBanner": {
+    "message": "Version $VERSION$ is on the hub: download it, unzip over this extension's folder, then press Reload",
+    "placeholders": {
+      "version": {
+        "content": "$1"
+      }
+    }
+  },
+  "downloadUpdateButton": {
+    "message": "Download"
   },
   "reloadButton": {
     "message": "Reload"

@@ -463,7 +463,7 @@ def _ask_agy(timeout: float = AGY_TIMEOUT) -> dict:
         return {}
     try:
         r = subprocess.run([exe, "models"], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=min(timeout, AGY_TIMEOUT), stdin=subprocess.DEVNULL)
+                           timeout=min(timeout, AGY_TIMEOUT), stdin=subprocess.DEVNULL, **compat.no_window())
     except (OSError, subprocess.SubprocessError, ValueError):
         return {}
     if r.returncode != 0:
@@ -532,7 +532,7 @@ def background() -> None:
         kw: Dict[str, object] = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
                                  "stderr": subprocess.DEVNULL, "close_fds": True, "cwd": HERE}
         if compat.WINDOWS:
-            kw["creationflags"] = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+            kw.update(compat.no_window(0x00000200))  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
         else:
             kw["start_new_session"] = True
         subprocess.Popen([sys.executable, os.path.abspath(__file__), "refresh"], **kw)  # noqa: S603

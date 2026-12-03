@@ -118,5 +118,22 @@ if not compat.WINDOWS:
     check("agy_version() parses `agy --version`", compat.agy_version() == "1.5.16", compat.agy_version())
     check("agy_version() is cached", compat.agy_version() == "1.5.16" and time.time() - t0 < 3)
 os.environ["PATH"] = saved_path
+
+# no_window(): hides console window on Windows (0x08000000) and preserves existing creationflags
+orig_win = compat.WINDOWS
+try:
+    compat.WINDOWS = True
+    check("no_window() on Windows returns CREATE_NO_WINDOW (0x08000000)",
+          compat.no_window() == {"creationflags": 0x08000000}, compat.no_window())
+    check("no_window(flags) on Windows ORs with existing flags without losing them",
+          compat.no_window(0x00000200 | 0x00000008) == {"creationflags": 0x08000208},
+          compat.no_window(0x00000200 | 0x00000008))
+    compat.WINDOWS = False
+    check("no_window() on non-Windows returns {}", compat.no_window() == {}, compat.no_window())
+    check("no_window(flags) on non-Windows returns {} (creationflags is Windows-only: subprocess would raise)",
+          compat.no_window(0x00000200) == {}, compat.no_window(0x00000200))
+finally:
+    compat.WINDOWS = orig_win
+
 print("ALL OK" if ok else "FAILURES")
 sys.exit(0 if ok else 1)

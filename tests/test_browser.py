@@ -694,7 +694,17 @@ try:
     check("CLI timeout returns exit code 3", rc_to == 3 and "Timed out" in err_to, (rc_to, out_to, err_to))
 
     rc_na, out_na, err_na = run_cli("act", "--browser", "b2", "eval", "1+1")
-    check("CLI not_allowed returns exit code 2", rc_na == 2 and "JavaScript" in err_na, (rc_na, out_na, err_na))
+    check("CLI not_allowed returns exit code 2 with Allow JavaScript site-list hint",
+          rc_na == 2 and "JavaScript" in err_na
+          and "Only on these sites" in err_na and "extension settings" in err_na,
+          (rc_na, out_na, err_na))
+
+    rc_naj, out_naj, err_naj = run_cli("act", "--json", "--browser", "b2", "eval", "1+1")
+    naj_obj = json.loads(out_naj) if out_naj.strip().startswith("{") else {}
+    check("CLI eval not_allowed --json returns exit code 2 with hint field",
+          rc_naj == 2 and naj_obj.get("code") == "not_allowed"
+          and "Only on these sites" in str(naj_obj.get("hint", "")),
+          (rc_naj, out_naj, err_naj))
 
     rc_tree, out_tree, err_tree = run_cli("page", "--browser", "b2", "--tree")
     first_line = out_tree.splitlines()[0] if out_tree.splitlines() else ""
@@ -1369,6 +1379,26 @@ finally:
 # --------------------------------------------------------------------------- Detached hub lifecycle on this OS
 
 # Configure ephemeral port 0 in settings.json so detached hub never collides with 8765
+# settings.json with only some browserHub keys (written by hand or by another tool) still gives every setting
+_settings_path = B.SETTINGS_PATH
+_saved_settings = open(_settings_path, encoding="utf-8").read() if os.path.isfile(_settings_path) else None
+os.makedirs(os.path.dirname(_settings_path), exist_ok=True)
+with open(_settings_path, "w", encoding="utf-8") as fh:
+    json.dump({"browserHub": {"port": 0}}, fh)
+try:
+    _partial = B.hub_settings()
+    check("hub_settings: a browserHub without some keys keeps their defaults (no KeyError)",
+          _partial.get("port") == 0 and _partial.get("default") == B.DEFAULT_HUB_SETTINGS.get("default")
+          and _partial.get("lan") == B.DEFAULT_HUB_SETTINGS.get("lan"), _partial)
+except Exception as e:  # noqa: BLE001 — the crash itself is what this check is about
+    check("hub_settings: a browserHub without some keys keeps their defaults (no KeyError)", False, repr(e))
+finally:
+    if _saved_settings is None:
+        os.remove(_settings_path)
+    else:
+        with open(_settings_path, "w", encoding="utf-8") as fh:
+            fh.write(_saved_settings)
+
 B.save_hub_settings(port=0, lan=False)
 detached_pid = 0
 try:
@@ -1500,6 +1530,49 @@ finally:
     srv_v.shutdown()
     srv_v.server_close()
     srv_v_thread.join(timeout=2.0)
+
+# --------------------------------------------------------------------------- no_browser hints (local install / local offline / LAN)
+hub_hint = B.BrowserHub(bind="127.0.0.1", port=8765, lan=False)
+hub_hint.paired = {}
+hub_hint.sessions = {}
+_, code_empty, msg_empty = hub_hint.resolve_browser(None)
+check("no_browser without paired browsers instructs Load unpacked from permanent folder",
+      code_empty == "no_browser" and "chrome://extensions" in msg_empty
+      and "Load unpacked" in msg_empty and B.PERM_EXT_DIR in msg_empty and "browser.py pair" in msg_empty,
+      (code_empty, msg_empty))
+
+hub_hint.paired = {"b1": {"id": "b1", "name": "Remote", "last_ip": "192.0.2.50"}}
+_, code_rem_only, msg_rem_only = hub_hint.resolve_browser(None)
+check("no_browser with only remote paired still instructs Load unpacked for local Chrome",
+      code_rem_only == "no_browser" and "Load unpacked" in msg_rem_only and B.PERM_EXT_DIR in msg_rem_only,
+      (code_rem_only, msg_rem_only))
+
+hub_hint.paired = {"b1": {"id": "b1", "name": "LocalChrome", "last_ip": "127.0.0.1"}}
+_, code_loc_off, msg_loc_off = hub_hint.resolve_browser(None)
+check("no_browser with local paired offline asks to open Chrome (~30 s)",
+      code_loc_off == "no_browser" and "Open Chrome" in msg_loc_off and "~30 s" in msg_loc_off
+      and "Load unpacked" not in msg_loc_off,
+      (code_loc_off, msg_loc_off))
+
+hub_hint.lan = True
+hub_hint.sessions = {
+    "b1": B.BrowserSession("ext-1", "b1", "LocalChrome", "local", "127.0.0.1", "127.0.0.1", "", "", "", None),  # type: ignore[arg-type]
+}
+_, code_no_rem, msg_no_rem = hub_hint.resolve_browser("remote")
+check("no_browser for remote selector points to browser.py pair",
+      code_no_rem == "no_browser" and "No remote browser connected" in msg_no_rem
+      and "browser.py pair" in msg_no_rem and "Load unpacked" not in msg_no_rem,
+      (code_no_rem, msg_no_rem))
+
+hub_hint.paired = {"b2": {"id": "b2", "name": "RemoteChrome", "last_ip": "192.0.2.50"}}
+hub_hint.sessions = {
+    "b2": B.BrowserSession("ext-2", "b2", "RemoteChrome", "remote", "192.0.2.50", "192.0.2.1", "", "", "", None),  # type: ignore[arg-type]
+}
+_, code_no_loc, msg_no_loc = hub_hint.resolve_browser("local")
+check("no_browser for local selector when only remote connected instructs Load unpacked",
+      code_no_loc == "no_browser" and "No local browser connected" in msg_no_loc
+      and B.PERM_EXT_DIR in msg_no_loc,
+      (code_no_loc, msg_no_loc))
 
 # --------------------------------------------------------------------------- SessionStart browser_section() autostart
 import session_start  # noqa: E402

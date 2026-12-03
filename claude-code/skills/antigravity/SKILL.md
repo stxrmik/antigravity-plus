@@ -131,7 +131,9 @@ It prints the task id at once. Then follow it while you work on your own part:
   that a live `watch <id>` named.
 - **Without Monitor:** `python3 ${CLAUDE_SKILL_DIR}/scripts/delegate.py wait <id>` with the Bash tool's
   `run_in_background: true` — you are notified when it finishes, and earlier when it asks you something (exit 4).
-- Plain `run` without `--no-wait` also waits — run it in the background the same way.
+- Plain `run` without `--no-wait` also waits — run it in the background the same way. Don't run `wait` (or plain
+  `run`) in the foreground on a long task: Claude Code's Bash tool backgrounds commands past ~3 minutes anyway, so use
+  Monitor (`watch --follow`) or `run_in_background: true` from the start.
 - Don't poll, and don't edit files in its scope until it reports.
 - **How many at once:** `--max-parallel N` (or once: `delegate.py settings --max-parallel N`) keeps at most N tasks
   running. A task over the limit waits in a queue (id `q-…`, first in `list`) and starts by itself when one finishes;
@@ -154,8 +156,11 @@ It prints the task id at once. Then follow it while you work on your own part:
 - It works in the current folder; `--cwd <path>` for another one. The first task in a folder Antigravity doesn't know
   yet creates an Antigravity project for it (the report says so).
 - **Antigravity CLI:** when Antigravity Desktop isn't running but the CLI (`agy`) is installed, tasks run there,
-  headless (`--via auto`, the default; `--via desktop|cli` or `AGP_DELEGATE_VIA` to choose). Everything above works the
-  same, with three differences: no quota figures (`budget` says so), a message sent while a turn runs goes out when the
+  headless (`--via auto`, the default; `--via desktop|cli`, `AGP_DELEGATE_VIA`, or `delegate.py settings --via cli`
+  to choose; `delegate.py settings --no-launch on` stops any command from starting Desktop; `run --no-claude` or
+  `settings --no-claude on` keeps tiers off Claude models). Everything above works the
+  same, with three differences: no live quota figures (`budget`/`models` show the last Desktop quota snapshot with its
+  age when one was saved), a message sent while a turn runs goes out when the
   turn ends, and nobody can approve anything — what the guard would ask about is denied and listed in the report
   (exit 2). `diff` there is the folder's change since the start (git: exact; elsewhere: files by size and time).
 - Exit code: 0 finished · 4 it asks you a question and waits (answer it, then `wait` again) · 2 needs attention (it
@@ -201,7 +206,8 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/delegate.py series api-v2
 
 1. The agent's words are claims. Check before you build on them or pass them on:
    `python3 ${CLAUDE_SKILL_DIR}/scripts/delegate.py diff <id>` shows its changes as a unified diff (`--stat` for
-   counts, paths to narrow it down); then run the checks yourself. For a light task, `diff` plus one test run is enough.
+   counts, paths or directories to narrow it down; `--all-changes` for CLI tasks to include everything changed in the
+   folder meanwhile); then run the checks yourself. For a light task, `diff` plus one test run is enough.
    It says it looked at a picture (a frame, a screenshot, a cover)? «Images it opened» lists each image its file
    viewer actually showed it, with its size, and the ones it couldn't open. An image missing there wasn't seen.
 2. Small fixes: make them yourself. More work on the same thing:
@@ -214,10 +220,10 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/delegate.py series api-v2
 ## More
 
 `delegate.py budget` · `delegate.py estimate` · `delegate.py models` (every model: quota, price, speed) ·
-`delegate.py list` (the queue, then recent tasks) · `delegate.py result <id> [--full]` (the report, with your talk) ·
+`delegate.py list [--owner NAME]` (the queue, then recent tasks) · `delegate.py result <id> [--full] [--all] [--turn N] [--out FILE]` (the report: `--all` every agent message of the turn, `--turn N` an earlier turn, `--out FILE` save full report to a file) ·
 `delegate.py wait <id>` · `delegate.py watch [<id> …] [--follow]` (no id: the tasks this session started) ·
 `delegate.py reply <id> "…"` · `delegate.py cancel <id>` · `delegate.py next NAME "…"` / `series NAME` ·
-`delegate.py settings [--max-parallel N] [--retries N]` · `delegate.py wake` — all with the same
+`delegate.py settings [--max-parallel N] [--retries N] [--via auto|desktop|cli] [--no-launch on|off] [--no-claude on|off]` · `delegate.py wake` — all with the same
 `python3 ${CLAUDE_SKILL_DIR}/scripts/` prefix. Ids can be shortened to their first 8 characters.
 
 If Antigravity can't be reached (not installed, not signed in), do the work yourself and tell the user once.

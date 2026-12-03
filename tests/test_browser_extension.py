@@ -191,8 +191,8 @@ js_files = sorted(
     for name in names
     if name.endswith(".js")
 )
-check("extension has modular JS files (hubs/chat/md/sidepanel/options/connect)",
-      {"background.js", "cdp.js", "keys.js", "page.js", "hubs.js", "chat.js", "md.js", "i18n.js", "sidepanel.js", "options.js", "connect.js"}.issubset({os.path.basename(p) for p in js_files}),
+check("extension has modular JS files (hubs/chat/md/sidepanel/options/connect/js_policy)",
+      {"background.js", "cdp.js", "keys.js", "page.js", "hubs.js", "chat.js", "md.js", "i18n.js", "js_policy.js", "sidepanel.js", "options.js", "connect.js"}.issubset({os.path.basename(p) for p in js_files}),
       [os.path.basename(p) for p in js_files])
 
 for js_path in js_files:
@@ -290,10 +290,23 @@ check("no innerHTML/outerHTML/insertAdjacentHTML/document.write in md.js, sidepa
       not unsafe_html_hits, unsafe_html_hits)
 
 bg_src = read_text(os.path.join(EXT, "background.js"))
-m_eval = re.search(r'case\s+"eval"\s*:\s*\{([\s\S]*?)\n\s*\}', bg_src)
-check("op eval is gated by state.allowJs",
-      bool(m_eval) and "allowJs" in m_eval.group(1) and "not_allowed" in m_eval.group(1),
+js_policy_src = read_text(os.path.join(EXT, "js_policy.js"))
+m_eval = re.search(r'case\s+"eval"\s*:\s*\{([\s\S]*?)\n\s{4}\}', bg_src)
+check("op eval is gated by jsMode / checkJsAllowed",
+      bool(m_eval) and "jsMode" in m_eval.group(1) and "checkJsAllowed" in m_eval.group(1) and "not_allowed" in m_eval.group(1),
       m_eval.group(0) if m_eval else "missing case eval")
+check("js_policy.js exports three-mode policy, host matching, and legacy allowJs migration",
+      all(fn in js_policy_src for fn in (
+          "export function normalizeSiteEntry",
+          "export function normalizeSiteList",
+          "export function matchesSiteList",
+          "export function normalizeJsMode",
+          "export function migrateJsSettings",
+          "export function checkJsAllowed",
+      ))
+      and "migrateJsSettings" in bg_src
+      and "jsMode" in bg_src and "jsSites" in bg_src,
+      "missing js_policy exports or background.js wiring")
 
 check("restricted browser URLs and Web Store are blocked",
       all(s in bg_src for s in ("chrome://", "chrome-extension://", "chromewebstore.google.com", "chrome.google.com")),
@@ -364,25 +377,26 @@ check("manifest.json version matches plugin.json version",
 
 en_loc = json.loads(read_text(os.path.join(EXT, "_locales", "en", "messages.json")))
 ru_loc = json.loads(read_text(os.path.join(EXT, "_locales", "ru", "messages.json")))
-check("update/reload banner strings exist in both en and ru locales",
-      bool((en_loc.get("updateReadyBanner") or {}).get("message"))
-      and bool((en_loc.get("reloadButton") or {}).get("message"))
-      and bool((ru_loc.get("updateReadyBanner") or {}).get("message"))
-      and bool((ru_loc.get("reloadButton") or {}).get("message")),
-      (en_loc.get("updateReadyBanner"), ru_loc.get("updateReadyBanner")))
+check("update/reload/download banner strings exist in both en and ru locales",
+      all(bool((en_loc.get(k) or {}).get("message")) for k in ("updateReadyBanner", "updateRemoteBanner", "downloadUpdateButton", "reloadButton"))
+      and all(bool((ru_loc.get(k) or {}).get("message")) for k in ("updateReadyBanner", "updateRemoteBanner", "downloadUpdateButton", "reloadButton")),
+      (en_loc.get("updateReadyBanner"), en_loc.get("updateRemoteBanner"), ru_loc.get("updateRemoteBanner")))
 
 hubs_src = read_text(os.path.join(EXT, "hubs.js"))
+i18n_src = read_text(os.path.join(EXT, "i18n.js"))
 sp_html = read_text(os.path.join(EXT, "sidepanel.html"))
 sp_js = read_text(os.path.join(EXT, "sidepanel.js"))
 opt_html = read_text(os.path.join(EXT, "options.html"))
 opt_js = read_text(os.path.join(EXT, "options.js"))
-check("welcome extension_version and reload banner are wired in hubs/background/sidepanel/options",
+check("welcome extension_version and local/remote update banner are wired in hubs/background/i18n/sidepanel/options",
       "extension_version" in hubs_src
-      and "updateAvailable" in bg_src
-      and 'id="updateBanner"' in sp_html and 'id="reloadExtBtn"' in sp_html
-      and "chrome.runtime.reload" in sp_js
-      and 'id="updateBanner"' in opt_html and 'id="reloadExtBtn"' in opt_html
-      and "chrome.runtime.reload" in opt_js,
+      and "selectHubUpdate" in hubs_src and "selectHubUpdate" in bg_src
+      and "updateAvailable" in bg_src and "updateSource" in bg_src and "updateDownloadUrl" in bg_src
+      and "chrome.runtime.reload" in i18n_src and "chrome.tabs.create" in i18n_src
+      and 'id="updateBanner"' in sp_html and 'id="downloadExtBtn"' in sp_html and 'id="reloadExtBtn"' in sp_html
+      and "renderUpdateBanner" in sp_js and "bindUpdateBannerActions" in sp_js
+      and 'id="updateBanner"' in opt_html and 'id="downloadExtBtn"' in opt_html and 'id="reloadExtBtn"' in opt_html
+      and "renderUpdateBanner" in opt_js and "bindUpdateBannerActions" in opt_js,
       "missing extension update banner wiring")
 
 # ── 6. Antigravity Desktop palette, live status, step renderer, and new locale keys ──
@@ -428,6 +442,69 @@ check("both en and ru locales define all live-status, step-label, duration, and 
       not missing_new_en and not missing_new_ru,
       {"missing_en": missing_new_en, "missing_ru": missing_new_ru})
 
+check("options UI wires three-mode Allow JavaScript picker (off/sites/everywhere) and site list",
+      'id="jsModePicker"' in opt_html
+      and 'data-js-mode="off"' in opt_html
+      and 'data-js-mode="sites"' in opt_html
+      and 'data-js-mode="everywhere"' in opt_html
+      and 'id="jsSitesPanel"' in opt_html
+      and 'id="jsSiteForm"' in opt_html
+      and 'id="jsSitesList"' in opt_html
+      and "renderJsModePicker" in opt_js
+      and "renderJsSites" in opt_js
+      and all(bool((en_loc.get(k) or {}).get("message")) and bool((ru_loc.get(k) or {}).get("message")) for k in (
+          "jsModeLabel", "jsModeDesc", "jsModeOff", "jsModeSites", "jsModeEverywhere",
+          "jsSitesDesc", "jsSitePlaceholder", "jsSitesEmpty",
+      )),
+      "missing three-mode Allow JavaScript UI or locale keys")
+
+if node_bin:
+    js_policy_url = pathlib.Path(os.path.join(EXT, "js_policy.js")).resolve().as_uri()
+    js_policy_probe = (
+        f"import assert from 'node:assert/strict';\n"
+        f"import {{ normalizeSiteEntry, normalizeSiteList, matchesSiteList, normalizeJsMode, migrateJsSettings, checkJsAllowed }} from {json.dumps(js_policy_url)};\n"
+        "// 1. off blocks eval\n"
+        "const rOff = checkJsAllowed('off', ['example.com'], 'https://example.com/page');\n"
+        "assert.equal(rOff.allowed, false);\n"
+        "assert.ok(rOff.error.includes('Allow JavaScript'));\n"
+        "// 2. sites allows exact host and subdomains, blocks others and suffix-spoofing\n"
+        "assert.equal(checkJsAllowed('sites', ['example.com'], 'https://example.com/a').allowed, true);\n"
+        "assert.equal(checkJsAllowed('sites', ['example.com'], 'https://app.example.com/a').allowed, true);\n"
+        "assert.equal(checkJsAllowed('sites', ['example.com'], 'https://a.b.example.com/').allowed, true);\n"
+        "assert.equal(checkJsAllowed('sites', ['example.com'], 'https://notexample.com/').allowed, false);\n"
+        "assert.equal(checkJsAllowed('sites', ['example.com'], 'https://other.org/').allowed, false);\n"
+        "assert.equal(checkJsAllowed('sites', ['example.com'], 'file:///tmp/test.html').allowed, false);\n"
+        "const rBlocked = checkJsAllowed('sites', ['example.com'], 'https://notexample.com/x');\n"
+        "assert.ok(rBlocked.error.includes('notexample.com') && rBlocked.error.includes('Only on these sites'));\n"
+        "// normalization: protocol, case, wildcard, leading/trailing dots, port\n"
+        "assert.equal(normalizeSiteEntry('HTTPS://Example.COM/foo/bar'), 'example.com');\n"
+        "assert.equal(normalizeSiteEntry('*.Example.com'), 'example.com');\n"
+        "assert.equal(normalizeSiteEntry('.example.com.'), 'example.com');\n"
+        "assert.equal(normalizeSiteEntry('http://localhost:3000/test'), 'localhost:3000');\n"
+        "assert.equal(matchesSiteList('http://localhost:3000/app', ['localhost:3000']), true);\n"
+        "assert.equal(matchesSiteList('http://localhost:4000/app', ['localhost:3000']), false);\n"
+        "assert.deepEqual(normalizeSiteList(['https://Example.com/a', '*.example.com', 'localhost:3000']), ['example.com', 'localhost:3000']);\n"
+        "// 3. everywhere allows eval\n"
+        "assert.equal(checkJsAllowed('everywhere', [], 'https://anything.example/').allowed, true);\n"
+        "// 4. migration from legacy allowJs\n"
+        "assert.deepEqual(migrateJsSettings({ allowJs: true }), { jsMode: 'everywhere', jsSites: [], migrated: true });\n"
+        "assert.deepEqual(migrateJsSettings({ allowJs: false }), { jsMode: 'off', jsSites: [], migrated: true });\n"
+        "assert.deepEqual(migrateJsSettings({}), { jsMode: 'off', jsSites: [], migrated: false });\n"
+        "assert.deepEqual(migrateJsSettings({ jsMode: 'sites', jsSites: ['https://Example.com'], allowJs: false }), { jsMode: 'sites', jsSites: ['example.com'], migrated: false });\n"
+        "assert.equal(normalizeJsMode(undefined, true), 'everywhere');\n"
+        "assert.equal(normalizeJsMode(undefined, false), 'off');\n"
+        "console.log('js-policy-ok');\n"
+    )
+    r_jsp = subprocess.run(
+        [node_bin, "--input-type=module", "-e", js_policy_probe],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    check("js_policy.js modes (off/sites/everywhere), host matching, and allowJs migration work in Node ESM",
+          r_jsp.returncode == 0 and "js-policy-ok" in r_jsp.stdout, r_jsp.stderr)
+
 if node_bin:
     i18n_url = pathlib.Path(os.path.join(EXT, "i18n.js")).resolve().as_uri()
     i18n_probe = (
@@ -448,6 +525,64 @@ if node_bin:
     )
     check("i18n.js formatDuration / formatStepsCount / formatWorkedSummary work in Node ESM",
           r_i18n.returncode == 0 and "i18n-ok" in r_i18n.stdout, r_i18n.stderr)
+
+    hubs_url = pathlib.Path(os.path.join(EXT, "hubs.js")).resolve().as_uri()
+    update_probe = (
+        f"import assert from 'node:assert/strict';\n"
+        f"import {{ selectHubUpdate }} from {json.dumps(hubs_url)};\n"
+        f"import {{ updateBannerModel }} from {json.dumps(i18n_url)};\n"
+        "const remoteOnly = [\n"
+        "  { address: '192.168.1.40:8765', where: 'lan', status: 'connected', extensionVersion: '0.33.0' },\n"
+        "];\n"
+        "const r1 = selectHubUpdate(remoteOnly, '0.32.0');\n"
+        "assert.deepEqual(r1, { version: '0.33.0', source: 'remote', downloadUrl: 'http://192.168.1.40:8765/extension.zip' });\n"
+        "const b1 = updateBannerModel({ updateAvailable: r1.version, updateSource: r1.source, updateDownloadUrl: r1.downloadUrl });\n"
+        "assert.equal(b1.visible, true);\n"
+        "assert.equal(b1.remote, true);\n"
+        "assert.equal(b1.downloadUrl, 'http://192.168.1.40:8765/extension.zip');\n"
+        "assert.ok(b1.message.includes('0.33.0') && b1.message.includes('Reload'));\n"
+        "const localAndRemote = [\n"
+        "  { address: '192.168.1.40:8765', where: 'lan', status: 'connected', extensionVersion: '0.34.0' },\n"
+        "  { address: '127.0.0.1:8765', where: 'local', status: 'connected', extensionVersion: '0.33.0' },\n"
+        "];\n"
+        "const r2 = selectHubUpdate(localAndRemote, '0.32.0');\n"
+        "assert.deepEqual(r2, { version: '0.33.0', source: 'local', downloadUrl: '' });\n"
+        "const b2 = updateBannerModel({ updateAvailable: r2.version, updateSource: r2.source, updateDownloadUrl: r2.downloadUrl });\n"
+        "assert.equal(b2.visible, true);\n"
+        "assert.equal(b2.remote, false);\n"
+        "assert.equal(b2.downloadUrl, '');\n"
+        "assert.equal(b2.message, 'Update ready — press Reload');\n"
+        "const loopbackOnly = [\n"
+        "  { address: '127.0.0.1:8766', where: '', status: 'connected', extensionVersion: '0.33.0' },\n"
+        "];\n"
+        "assert.deepEqual(selectHubUpdate(loopbackOnly, '0.32.0'), { version: '0.33.0', source: 'local', downloadUrl: '' });\n"
+        "const localSameRemoteNewer = [\n"
+        "  { address: '127.0.0.1:8765', where: 'local', status: 'connected', extensionVersion: '0.32.0' },\n"
+        "  { address: '192.168.1.40:8765', where: 'lan', status: 'connected', extensionVersion: '0.34.0' },\n"
+        "];\n"
+        "assert.deepEqual(selectHubUpdate(localSameRemoteNewer, '0.32.0'), { version: '', source: '', downloadUrl: '' });\n"
+        "const localDownRemoteNewer = [\n"
+        "  { address: '127.0.0.1:8765', where: 'local', status: 'disconnected', extensionVersion: '' },\n"
+        "  { address: '192.168.1.40:8765', where: 'lan', status: 'connected', extensionVersion: '0.34.0' },\n"
+        "];\n"
+        "assert.deepEqual(selectHubUpdate(localDownRemoteNewer, '0.32.0'), { version: '', source: '', downloadUrl: '' });\n"
+        "const noneNewer = [\n"
+        "  { address: '192.168.1.40:8765', where: 'lan', status: 'disconnected', extensionVersion: '0.35.0' },\n"
+        "  { address: '192.168.1.41:8765', where: 'lan', status: 'connected', extensionVersion: '0.32.0' },\n"
+        "];\n"
+        "assert.deepEqual(selectHubUpdate(noneNewer, '0.32.0'), { version: '', source: '', downloadUrl: '' });\n"
+        "assert.equal(updateBannerModel({ updateAvailable: '' }).visible, false);\n"
+        "console.log('update-banner-ok');\n"
+    )
+    r_upd = subprocess.run(
+        [node_bin, "--input-type=module", "-e", update_probe],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    check("local vs remote hub update priority and extension.zip banner model work in Node ESM",
+          r_upd.returncode == 0 and "update-banner-ok" in r_upd.stdout, r_upd.stderr)
 
 print("ALL OK" if ok else "FAILURES")
 sys.exit(0 if ok else 1)

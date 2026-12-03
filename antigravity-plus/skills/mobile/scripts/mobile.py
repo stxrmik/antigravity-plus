@@ -90,7 +90,7 @@ def run(cmd: List[str], timeout: float = 30.0, data: Optional[bytes] = None, bin
     The command gets its own process group, and on a timeout the whole group is killed: `xcrun simctl …` and
     `adb …` start helpers of their own, and a helper that hangs would otherwise keep the pipes — and us — waiting."""
     empty = b"" if binary else ""
-    group = {"creationflags": 0x00000200} if compat.WINDOWS else {"start_new_session": True}
+    group = compat.no_window(0x00000200) if compat.WINDOWS else {"start_new_session": True}
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, **group)
@@ -114,7 +114,8 @@ def run(cmd: List[str], timeout: float = 30.0, data: Optional[bytes] = None, bin
 def kill_tree(proc) -> None:
     try:
         if compat.WINDOWS:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10)
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10,
+                           **compat.no_window())
         else:
             os.killpg(proc.pid, signal.SIGKILL)
     except (OSError, subprocess.SubprocessError):
@@ -358,7 +359,7 @@ def need_adb() -> str:
         _adb_started = True
         try:
             subprocess.run([a, "start-server"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=40)
+                           stderr=subprocess.DEVNULL, timeout=40, **compat.no_window())
         except (OSError, subprocess.SubprocessError):
             pass
     return a
@@ -1698,7 +1699,7 @@ def boot_emulator(avd: dict, show: bool) -> int:
     with open(log, "wb") as out:
         extra = {"creationflags": 0x00000008 | 0x00000200} if compat.WINDOWS else {"start_new_session": True}
         env = dict(os.environ, ANDROID_SDK_ROOT=android_sdk() or os.environ.get("ANDROID_SDK_ROOT", ""))
-        proc = subprocess.Popen([emu, *flags], stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, **extra)
+        proc = subprocess.Popen([emu, *flags], stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, **extra)  # window: wanted (launches Android Emulator GUI)
     deadline, serial = time.time() + 300, ""
     while time.time() < deadline:
         if proc.poll() is not None:

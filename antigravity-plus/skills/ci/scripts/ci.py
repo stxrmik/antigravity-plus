@@ -62,7 +62,8 @@ def _run(cmd: List[str], cwd: Optional[str] = None, timeout: float = 15.0) -> Tu
     try:
         exe = shutil.which(cmd[0]) if cmd else None
         argv = [exe, *cmd[1:]] if exe else cmd
-        r = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        r = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, **compat.no_window())
         return r.returncode, r.stdout or "", r.stderr or ""
     except (OSError, subprocess.TimeoutExpired) as e:
         return 127, "", str(e)

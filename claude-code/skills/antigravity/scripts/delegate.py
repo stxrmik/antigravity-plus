@@ -20,8 +20,8 @@ instead of Claude's tokens, and in parallel with Claude's own work.
                                                cache carry over; --fresh (or a nearly full context) starts a new one
   delegate.py series NAME                      the pieces of a series and how each ended
   delegate.py wait ID [--timeout SEC]          wait for a task, then print its report
-  delegate.py result ID [--full]               the report of a task again
-  delegate.py diff ID [PATH …] [--stat]        what the agent changed, as a unified diff
+  delegate.py result ID [--full] [--all] [--turn N] [--out FILE]   the report of a task again
+  delegate.py diff ID [PATH …] [--stat] [--all-changes]   what the agent changed, as a unified diff
   delegate.py watch [ID …] [--follow] [--timeout SEC]   for Claude Code's Monitor tool: one numbered line per event
                                                while tasks run — the agent's questions and messages, an approval it
                                                waits for, a resume after an error, the end; --follow also takes the
@@ -30,9 +30,9 @@ instead of Claude's tokens, and in parallel with Claude's own work.
   delegate.py reply ID MESSAGE                 answer the agent's question, or tell it something while it works
   delegate.py send ID MESSAGE [--no-wait]      a follow-up in the same conversation (the agent keeps its context)
   delegate.py cancel ID                        stop a task (or take a queued one off the queue)
-  delegate.py list                             recent tasks, queued ones included
-  delegate.py settings [--max-parallel N] [--retries N]   the bridge's defaults: how many tasks run at once (more
-                                               wait in a queue), how many times a task stopped by an error is resumed
+  delegate.py list [--owner NAME]              recent tasks, queued ones included
+  delegate.py settings [--max-parallel N] [--retries N] [--via auto|desktop|cli] [--no-launch on|off] [--no-claude on|off]
+                                               the bridge's defaults: concurrency, error resumes, backend, Desktop auto-launch, Claude exclusion
   delegate.py wake [--timeout SEC]             start Antigravity if it isn't running and wait until it is ready
   delegate.py statusline                       for Claude Code's statusLine in a terminal: remembers its rate_limits
   delegate.py supervise                        (starts by itself) starts queued tasks when a slot frees up and
@@ -128,6 +128,8 @@ HOME = os.path.expanduser("~")
 PROJECTS = os.path.join(HOME, ".gemini", "config", "projects")
 TASKS = os.path.join(HOME, ".gemini", "antigravity-plus", "delegate")
 CLAUDE_LIMITS = os.path.join(TASKS, "claude-limits.json")  # written by `statusline`, read by `budget` while fresh
+QUOTA_SNAPSHOT = os.path.join(TASKS, "quota-snapshot.json")  # saved when Desktop LS answers; shown in CLI mode
+QUOTA_STALE = 86400.0  # seconds (24 h) after which a saved Desktop quota snapshot is marked stale
 SPEEDS = os.path.join(TASKS, "speeds.json")                # seconds per model call, from recent conversations
 WINDOW = {"weekly": 7 * 86400.0, "5h": 5 * 3600.0}
 SHIM = os.path.join(HOME, ".gemini", "antigravity", "bin", "agentapi")
@@ -146,7 +148,7 @@ WATCH_TIMEOUT = 1780  # `watch` stops on its own just before the Monitor tool's 
 IDLE_PROBE = float(os.environ.get("AGP_DELEGATE_IDLE_PROBE") or 2)  # seconds: does work it started still run?
 NOT_OVER = ("running", "question", "approval", "background", "timeout", "queued")  # a record's states until it is over
 BRIDGE_SETTINGS = os.path.join(TASKS, "settings.json")  # `delegate.py settings`: the bridge's own defaults
-BRIDGE_DEFAULTS = {"max_parallel": 0, "retries": 2}      # tasks at once (0: no limit); resumes per task after errors
+BRIDGE_DEFAULTS = {"max_parallel": 0, "retries": 2, "via": "auto", "no_launch": False, "no_claude": False}  # concurrency; error resumes; backend; no auto-launch; skip Claude in tiers
 SUPERVISOR_LOCK = os.path.join(TASKS, ".supervisor.lock")
 SUPERVISOR_LOG = os.path.join(TASKS, "supervisor.log")
 DISPATCH_LOCK = os.path.join(TASKS, ".dispatch.lock")  # counting the running tasks and starting one: slots()
@@ -251,8 +253,8 @@ Rules for this run:
    - something it should know now (a finding that changes the plan, a problem with the task, a file outside the task you need to touch): {tell}
    Its answers and messages arrive in this conversation as messages starting with "Claude Code"; follow them like this task. Ask only when a wrong guess would cost real rework — otherwise choose the most reasonable option and say so in your report. After asking, go on with what doesn't depend on the answer; if nothing is left, end your turn with one line saying what you wait for — the answer wakes you up. Don't poll, sleep or ask the same thing twice. Don't ask for approvals this way, and never send secrets.
 3. Keep going with tool calls until the task is done — a message without a tool call ends your run.
-4. After your last change, run the checks the task names (or the tests or build of the code you touched) and fix what fails.
-5. Stop any server or watcher you started before you finish. When you end your turn to wait for a long command running in the background, say in one line which command you wait for.
+4. After your last change, run the checks the task names (or the tests or build of the code you touched) and fix what fails. In pipes, use `set -o pipefail` (or check the first command's exit code) so `cmd | tail` never hides a failure.
+5. Stop any server or watcher you started before you finish. When you end your turn to wait for a long command running in the background, say in one line which command you wait for. In Antigravity CLI (headless), nobody can approve an action: treat a denial as final — report ⚠️/⛔ with what wasn't allowed right away instead of waiting or retrying.
 6. End with one message that sums the task up, for Claude Code and for the user reading along: plain words in the language the task below is written in, under 200 words, no file contents.
    - Its first line starts with ✅ (done), ⚠️ (partly done) or ⛔ (blocked) and says what you did and how it came out, with the numbers that matter.
    - Then, after an empty line, a short list, one item per line: each file you changed (`path` — what changed), each check you ran (`command` → its result, with the exact numbers), the choices you made, what is left, risks. Leave out what doesn't apply.
@@ -262,7 +264,7 @@ Rules for this run:
    - `app/forms.py` — an empty-password check in `LoginForm.clean()`
    - `pytest -q` → 14 passed
    - Kept the old error text: the UI tests look for it.
-   Only this last message takes that shape: a line you wait with, or a note beside a tool call, is a plain sentence.
+   Only this last message takes that shape: a line you wait with, or a note beside a tool call, is a plain sentence. Put the whole summary in this one final message — don't add follow-up lines after it; if something else comes up, send the full report again.
 
 {reference}{where}
 
@@ -346,7 +348,7 @@ def spawn_detached(cmd: List[str], env: Optional[dict] = None, gui: bool = False
     base = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, close_fds=True)
     if not compat.WINDOWS:
         try:
-            subprocess.Popen(cmd, start_new_session=True, **base)
+            subprocess.Popen(cmd, start_new_session=True, **base, **compat.no_window())
             return True
         except (OSError, subprocess.SubprocessError):
             return False
@@ -366,13 +368,28 @@ def launch() -> bool:
         if compat.MAC:
             for app in ("/Applications/Antigravity.app", os.path.join(HOME, "Applications", "Antigravity.app")):
                 if os.path.isdir(app):
-                    subprocess.run(["open", "-g", "-a", app], capture_output=True, timeout=30)
+                    subprocess.run(["open", "-g", "-a", app], capture_output=True, timeout=30)  # window: wanted (launches Antigravity Desktop GUI)
                     return True
             return False
         exe = compat.antigravity_node()
         return bool(exe) and spawn_detached([exe], gui=True)
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def no_launch_reason() -> str:
+    """Why launching Antigravity Desktop is disabled: 'settings', 'env', or '' (allowed)."""
+    env_val = (os.environ.get("AGP_DELEGATE_NO_LAUNCH") or "").strip().lower()
+    if env_val in ("0", "false", "off", "no"):
+        return ""
+    try:
+        with open(BRIDGE_SETTINGS, encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict) and d.get("no_launch") is True:
+            return "settings"
+    except (OSError, ValueError):
+        pass
+    return "env" if env_val else ""
 
 
 def connect(timeout: Optional[float] = None) -> LS:
@@ -382,8 +399,12 @@ def connect(timeout: Optional[float] = None) -> LS:
     ls = discover()
     if ls:
         return ls
+    reason = no_launch_reason()
+    if reason == "settings":
+        raise Failure("Antigravity Desktop isn't running, and launching it is disabled by settings "
+                      "(delegate.py settings --no-launch off to enable, or use --via cli).")
     limit = START_TIMEOUT if timeout is None else timeout
-    if not os.environ.get("AGP_DELEGATE_NO_LAUNCH") and launch():
+    if not reason and launch():
         print(f"Antigravity wasn't running — started it in the background; waiting for it (up to {span(limit)}) …",
               flush=True)
         deadline = time.time() + limit
@@ -419,10 +440,10 @@ VIAS = ("auto", "desktop", "cli")
 
 
 def choose_via(arg: Optional[str] = None) -> str:
-    """Where a new task runs: --via, else AGP_DELEGATE_VIA, else auto — Antigravity Desktop when its language server
-    answers, else the Antigravity CLI when `agy` is installed, else Desktop (which connect() then tries to start,
-    with its usual error when it can't)."""
-    via = (arg or os.environ.get("AGP_DELEGATE_VIA") or "auto").strip().lower()
+    """Where a new task runs: --via, else AGP_DELEGATE_VIA, else saved settings (`settings --via`), else auto —
+    Antigravity Desktop when its language server answers, else the Antigravity CLI when `agy` is installed, else
+    Desktop (which connect() then tries to start, with its usual error when it can't)."""
+    via = (arg or os.environ.get("AGP_DELEGATE_VIA") or bridge_settings()["via"] or "auto").strip().lower()
     if via not in VIAS:
         raise Failure(f"--via is one of {', '.join(VIAS)}, not {via!r}.")
     if via == "cli" and not agy_cli.available():
@@ -430,6 +451,26 @@ def choose_via(arg: Optional[str] = None) -> str:
     if via == "auto":
         via = "desktop" if discover() else "cli" if agy_cli.available() else "desktop"
     return via
+
+
+def task_via(task: dict) -> str:
+    """Where a task runs according to its record: 'cli' or 'desktop'."""
+    if str(task.get("id") or "").startswith("q-"):
+        v = (task.get("params") or {}).get("via") or task.get("via") or "desktop"
+        return "cli" if v == "cli" else "desktop"
+    return "cli" if agy_cli.is_cli(task) else "desktop"
+
+
+def warn_via(a, task: dict) -> None:
+    """If the caller passed --via desktop|cli that contradicts a task's record, the record wins with a one-line note."""
+    want = getattr(a, "via", None)
+    if not want or want == "auto":
+        return
+    actual = task_via(task)
+    if want != actual:
+        short = task["id"] if str(task.get("id") or "").startswith("q-") else str(task.get("id") or "")[:8]
+        where = "the Antigravity CLI" if actual == "cli" else "Antigravity Desktop"
+        print(f"Note: task {short} runs in {where} — ignoring --via {want}.", flush=True)
 
 
 def connect_for(task: Optional[dict]) -> Optional[LS]:
@@ -499,7 +540,7 @@ def agentapi(ls: LS, args: List[str], project: str) -> dict:
                ANTIGRAVITY_PROJECT_ID=project)
     try:
         r = subprocess.run(cmd + args, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=90)
+                           timeout=90, **compat.no_window())
     except (OSError, subprocess.TimeoutExpired) as e:
         raise Failure(f"agentapi {args[0]} didn't run: {e}")
     try:
@@ -569,7 +610,45 @@ def quota(ls: LS) -> List[dict]:
                     "left": float(b.get("remainingFraction") or 0.0), "reset": str(b.get("resetTime") or ""),
                     "disabled": bool(b.get("disabled"))}
         groups.append({"name": str(g.get("displayName") or "?"), "models": names, "buckets": buckets})
+    if groups:
+        save_quota_snapshot(groups)
     return groups
+
+
+def save_quota_snapshot(groups: List[dict]) -> None:
+    """Persist the latest Desktop quota summary with a timestamp so CLI budget/models can show it."""
+    try:
+        os.makedirs(TASKS, exist_ok=True)
+        tmp = f"{QUOTA_SNAPSHOT}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"at": time.time(), "groups": groups}, f, ensure_ascii=False)
+        compat.replace(tmp, QUOTA_SNAPSHOT)
+    except OSError:
+        pass
+
+
+def load_quota_snapshot() -> Tuple[List[dict], float]:
+    """Read the last saved Desktop quota snapshot: (groups, epoch) or ([], 0.0)."""
+    try:
+        with open(QUOTA_SNAPSHOT, encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict) and isinstance(d.get("groups"), list) and d["groups"] and isinstance(d.get("at"), (int, float)):
+            return d["groups"], float(d["at"])
+    except (OSError, ValueError, TypeError):
+        pass
+    return [], 0.0
+
+
+def cli_quota_lines(now: float) -> List[str]:
+    """Quota lines for CLI mode: last Desktop snapshot with age (and stale tag past 24 h), else CLI_QUOTA."""
+    groups, at = load_quota_snapshot()
+    if not groups or not at:
+        return [CLI_QUOTA]
+    age = max(now - at, 0.0)
+    stale = age > QUOTA_STALE
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(at)) if stale else time.strftime("%H:%M", time.localtime(at))
+    tag = f"from Antigravity Desktop, {span(age)} ago" + (" — stale" if stale else "")
+    return [f"  Quota as of {when} ({tag}):"] + quota_lines(groups, now)
 
 
 def family(label: str) -> str:
@@ -769,12 +848,16 @@ def experimental(ms: List[dict]) -> List[Tuple[dict, str]]:
     return out
 
 
+def _is_claude(m: dict) -> bool:
+    return "claude" in str(m.get("id") or "").lower() or "claude" in str(m.get("label") or "").lower()
+
+
 def pick(arg: str, ms: List[dict], default: str, groups: Optional[List[dict]] = None,
-         now: Optional[float] = None) -> Tuple[dict, List[str], str]:
+         now: Optional[float] = None, no_claude: bool = False) -> Tuple[dict, List[str], str]:
     """The model for --model, the notes on models it passed over, and why it is this one. --model is a tier, an
     exact id or label, a few words of a label («carbon high»), or an Antigravity alias (flash_lite, flash, pro).
     Within a tier the limits left decide (see the docstring); an exact model gives way only when its quota is
-    used up, to the next model of its tier."""
+    used up, to the next model of its tier. With `no_claude=True`, non-claude tiers skip Claude models."""
     a = (arg or "").strip().lower()
     groups = groups or []
     states = {g["name"]: state_of(g, now) for g in groups}
@@ -799,10 +882,19 @@ def pick(arg: str, ms: List[dict], default: str, groups: Optional[List[dict]] = 
         return ({"id": a, "label": f"{a} (Antigravity's alias{to})", "left": None, "reset": "", "enum": "", "tag": "",
                  "note": ""}, notes, "Antigravity's own alias, as its subagents use it")
     stand_in = False
+    explicit_claude = False
     if a in TIERS:
         listed = [by_id[c.lower()] for c in tier_ids(a, ms, default) if c.lower() in by_id]
+        if a == "claude":
+            explicit_claude = True
+        elif no_claude:
+            listed = [x for x in listed if not _is_claude(x)]
         if not listed:
-            stand_in, listed = True, ms[:1]
+            pool = [x for x in ms if not _is_claude(x)] if (no_claude and a != "claude") else ms
+            if not pool:
+                raise Failure(f"no non-Claude models available for {arg!r} (--no-claude is on). "
+                              "Turn it off with delegate.py settings --no-claude off, or pick another model.")
+            stand_in, listed = True, pool[:1]
     else:
         m = by_id.get(a) or next((x for x in ms if x["label"].lower() == a), None) or fuzzy(a, ms)
         if not m:
@@ -810,18 +902,29 @@ def pick(arg: str, ms: List[dict], default: str, groups: Optional[List[dict]] = 
             raise Failure(f"unknown model {arg!r} — Antigravity doesn't offer it now"
                           + (f"; the closest: {', '.join(near)}" if near else "")
                           + f". Use a tier ({', '.join(TIERS)}) or one of: " + ", ".join(x["id"] for x in ms))
+        if _is_claude(m):
+            explicit_claude = True
         if ok(m):
+            if no_claude and explicit_claude:
+                notes.append("⚠ --no-claude is on, but a Claude model was explicitly requested.")
             return m, notes, ("your choice" + unless_fine(m) + (" — a lower tier would save it"
                                                                 if state(m)["status"] == "tight" else ""))
         tier = next((t for t in TIERS if m["id"] in tier_ids(t, ms)), "")
-        listed = [m] + [by_id[c.lower()] for c in (tier_ids(tier, ms) if tier else []) if c.lower() in by_id
-                        and by_id[c.lower()] is not m]
+        fallback = [by_id[c.lower()] for c in (tier_ids(tier, ms) if tier else []) if c.lower() in by_id
+                    and by_id[c.lower()] is not m]
+        if no_claude and not explicit_claude:
+            fallback = [x for x in fallback if not _is_claude(x)]
+        listed = [m] + fallback
     def used_up(x: dict) -> str:
         if not usable(x):
             return "quota used up" + (f" — resets {until(x['reset'])}" if x["reset"] else "")
         return "quota used up — resets " + str(state(x).get("until") or "later")
     live = [x for x in listed if ok(x)]
     if not live:
+        if no_claude and not explicit_claude:
+            raise Failure(f"no non-Claude model with quota left for {arg!r} (--no-claude is on): "
+                          + "; ".join(f"{x['label']}: {used_up(x)}" for x in listed)
+                          + ". Claude models were skipped — wait for reset, pick another tier, or pass --model claude.")
         raise Failure(f"no model with quota left for {arg!r}: "
                       + "; ".join(f"{x['label']}: {used_up(x)}" for x in listed)
                       + ". Pick another tier or model (delegate.py budget), or do the work yourself.")
@@ -834,18 +937,23 @@ def pick(arg: str, ms: List[dict], default: str, groups: Optional[List[dict]] = 
     m = live[0] if a not in TIERS or a in ("claude", "ultra") else sorted(live, key=order)[0]
     first = live[0]
     passed = [x for x in listed[:listed.index(first)] if not ok(x)]  # used up, and ahead of what was taken
-    notes = [f"{x['label']}: {used_up(x)}" for x in passed]
+    passed_notes = [f"{x['label']}: {used_up(x)}" for x in passed]
+    notes = list(passed_notes)
+    if no_claude and explicit_claude:
+        notes.insert(0, "⚠ --no-claude is on, but a Claude model was explicitly requested.")
     if m is not first:
         why = (f"instead of {first['label']}: {where(m)} — use it" if state(m)["status"] == "spend"
                else f"instead of {first['label']}: {where(first)} — tight, saving it; {where(m)}")
     elif passed:
-        why = f"{notes[0]} → next with quota left" + unless_fine(m)
+        why = f"{passed_notes[0]} → next with quota left" + unless_fine(m)
     else:
         why = (f"none of {a}'s models is offered here — took {m['label']}, the first one listed" if stand_in
                else f"first choice of {a}" if a in TIERS else "your choice") + unless_fine(m)
+    if no_claude and not explicit_claude:
+        why += ", Claude excluded (--no-claude)"
     if all(state(x)["status"] == "tight" for x in live):
         why += ". Every quota this tier draws on is tight: hand over only what's worth it"
-    if notes:
+    if passed:
         notes.append(f"→ took {m['label']} instead")
     return m, notes, why
 
@@ -1161,7 +1269,7 @@ def create_project(ls: LS, root: str) -> dict:
 def git(args: List[str], cwd: str) -> Optional[str]:
     try:
         r = subprocess.run(["git"] + args, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=15)
+                           errors="replace", timeout=15, **compat.no_window())
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout if r.returncode == 0 else None
@@ -1273,23 +1381,40 @@ def claim_events(task: dict, keys: List[str], shown: List[str]) -> Tuple[set, in
 
 
 def bridge_settings() -> dict:
-    """The bridge's own defaults (`delegate.py settings`): max_parallel (tasks running at once; 0 = no limit) and
-    retries (resumes per task after Antigravity stops it with an error). AGP_DELEGATE_MAX_PARALLEL and
-    AGP_DELEGATE_RETRIES override them."""
+    """The bridge's own defaults (`delegate.py settings`): max_parallel (tasks running at once; 0 = no limit),
+    retries (resumes per task after Antigravity stops it with an error), via (default backend), and no_launch
+    (never start Antigravity Desktop automatically). Environment variables override them."""
     s = dict(BRIDGE_DEFAULTS)
     try:
         with open(BRIDGE_SETTINGS, encoding="utf-8") as f:
             d = json.load(f)
-        for key in BRIDGE_DEFAULTS:
-            v = d.get(key) if isinstance(d, dict) else None
-            if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 50:
-                s[key] = v
+        if isinstance(d, dict):
+            for key in ("max_parallel", "retries"):
+                v = d.get(key)
+                if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 50:
+                    s[key] = v
+            v = d.get("via")
+            if isinstance(v, str) and v.strip().lower() in VIAS:
+                s["via"] = v.strip().lower()
+            v = d.get("no_launch")
+            if isinstance(v, bool):
+                s["no_launch"] = v
+            v = d.get("no_claude")
+            if isinstance(v, bool):
+                s["no_claude"] = v
     except (OSError, ValueError):
         pass
     for key, var in (("max_parallel", "AGP_DELEGATE_MAX_PARALLEL"), ("retries", "AGP_DELEGATE_RETRIES")):
         v = (os.environ.get(var) or "").strip()
         if v.isdigit():
             s[key] = min(int(v), 50)
+    v = (os.environ.get("AGP_DELEGATE_VIA") or "").strip().lower()
+    if v in VIAS:
+        s["via"] = v
+    for key, var in (("no_launch", "AGP_DELEGATE_NO_LAUNCH"), ("no_claude", "AGP_DELEGATE_NO_CLAUDE")):
+        v = (os.environ.get(var) or "").strip().lower()
+        if v:
+            s[key] = v not in ("0", "false", "off", "no")
     return s
 
 
@@ -1932,17 +2057,90 @@ def output_text(rc: dict) -> str:
     return str(out or "")
 
 
+SUCCESS_OUTCOME = re.compile(
+    r"(\*\*\s*BUILD SUCCEEDED\s*\*\*|BUILD SUCCESSFUL\b[^\n]{0,40}"
+    r"|\d+\s+passed\b[^\n]{0,60}|^Ran \d+ tests?[^\n]*|^(?:OK|PASSED)\b[^\n]{0,60})",
+    re.M,
+)
 OUTCOME = re.compile(r"(\d+\s+(?:passed|failed|errors?|tests?|skipped|warnings?)\b[^\n]{0,60}|^Ran \d+ tests?[^\n]*"
                      r"|^(?:OK|FAILED|PASSED|ERROR)\b[^\n]{0,60}|\b(?:error|Error|ERROR)\b[^\n]{0,80})", re.M)
 
 
-def outcome(text: str) -> str:
-    body = text.split("Command output:", 1)[-1]
-    hits = OUTCOME.findall(body[-4000:])
+def _last_shell_segment(line: str) -> str:
+    """Last non-empty shell segment after unquoted |, ; or & (ignores delimiters inside quotes/escapes)."""
+    seg: List[str] = []
+    last = ""
+    quote = ""
+    esc = False
+    for ch in str(line or ""):
+        if esc:
+            seg.append(ch)
+            esc = False
+        elif ch == "\\" and quote != "'":
+            seg.append(ch)
+            esc = True
+        elif quote:
+            seg.append(ch)
+            if ch == quote:
+                quote = ""
+        elif ch in ("'", '"'):
+            seg.append(ch)
+            quote = ch
+        elif ch in ("|", ";", "&"):
+            s = "".join(seg).strip()
+            if s:
+                last = s
+            seg = []
+        else:
+            seg.append(ch)
+    s = "".join(seg).strip()
+    return s or last
+
+
+def is_no_match(line: str, code: Optional[int], body: str = "") -> bool:
+    """rg/grep/git grep exiting 1 with empty output means «no matches», not a failure."""
+    if code != 1 or body.strip():
+        return False
+    tail = _last_shell_segment(line)
+    return bool(re.match(r"^(?:env\s+\S+=\S+\s+)*(?:rg|e?grep|fgrep|git\s+grep)\b", tail))
+
+
+def _command_body(text: str) -> str:
+    """Extract command stdout/stderr body, stripping Antigravity's wrapper headers when «Command output:» is absent."""
+    if "Command output:" in text:
+        return text.split("Command output:", 1)[-1]
+    lines = [ln for ln in text.splitlines()
+             if not re.match(r"^(?:(?:Created|Completed) At:.*|Command exited with code -?\d+\.?|No output from the command\.?)\s*$", ln.strip())]
+    return "\n".join(lines)
+
+
+def outcome(text: str, code: Optional[int] = None, line: str = "") -> str:
+    body = _command_body(text)
+    if is_no_match(line, code, body):
+        return "no matches"
+    tail = body[-4000:]
+    if code == 0:
+        ok_hits = SUCCESS_OUTCOME.findall(tail)
+        if ok_hits:
+            return " · ".join(dict.fromkeys(h.strip() for h in ok_hits[-2:]))[:140]
+        lines = [ln.strip() for ln in body.strip().splitlines() if ln.strip()]
+        return lines[-1][:120] if lines else ""
+    hits = OUTCOME.findall(tail)
     if hits:
         return " · ".join(dict.fromkeys(h.strip() for h in hits[-2:]))[:140]
     lines = [ln.strip() for ln in body.strip().splitlines() if ln.strip()]
     return lines[-1][:120] if lines else ""
+
+
+def format_command(c: dict) -> str:
+    """Format one command entry for «Commands it ran» (Desktop and CLI)."""
+    code = c.get("code")
+    out = str(c.get("out") or "")
+    no_match = out == "no matches" and code == 1
+    mark = "✓" if code == 0 else "·" if (no_match or not isinstance(code, int)) else "✗"
+    code_s = code if isinstance(code, int) else "?"
+    shown = c["line"] if len(c["line"]) <= 110 else c["line"][:107] + "…"
+    return f"  {mark} {shown} → {code_s}" + (f" · {out}" if out else "")
 
 
 def clean(text: str, task: dict) -> str:
@@ -2101,11 +2299,12 @@ def split_text(by_label: Dict[str, int]) -> str:
     return " (" + ", ".join(f"{n} on {label}" for label, n in by_label.items()) + ")"
 
 
-def render(ls: LS, task: dict, state: str, info: dict, full: bool = False) -> Tuple[str, int, dict]:
+def render(ls: LS, task: dict, state: str, info: dict, full: bool = False,
+           all_msgs: bool = False, turn_num: Optional[int] = None) -> Tuple[str, int, dict]:
     """The report of a task in `state`, its exit code, and what the turn measured (calls, tokens, API dollars,
     seconds, the weekly quota before and after) for `estimate`."""
     if agy_cli.is_cli(task):
-        return agy_cli.render(task, state, info, full)
+        return agy_cli.render(task, state, info, full=full, all_msgs=all_msgs, turn_num=turn_num)
     cid, short = task["id"], task["id"][:8]
     if info.get("gone"):
         return (f"❌ Antigravity task {cid} is gone: Antigravity no longer lists its conversation (deleted in the "
@@ -2118,7 +2317,19 @@ def render(ls: LS, task: dict, state: str, info: dict, full: bool = False) -> Tu
     except TIMEOUTS:
         steps = []
     steps = [x for x in steps if isinstance(x, dict)]
-    final = assemble_report(turn_messages(steps, turn))
+    turns_ranges = split_turns(steps)
+    total_turns = len(turns_ranges)
+    if turn_num is not None:
+        if turn_num < 1 or turn_num > total_turns:
+            raise Failure(f"turn {turn_num} doesn't exist — this task has {total_turns} "
+                          f"turn{'s' if total_turns != 1 else ''}.")
+        lo, hi = turns_ranges[turn_num - 1]
+        shown_turn = turn_num
+        msgs = turn_messages(steps[lo:hi], 0)
+    else:
+        shown_turn = total_turns if total_turns else 1
+        msgs = turn_messages(steps, turn)
+    final = format_all_messages(msgs) if all_msgs else assemble_report(msgs)
     commands = []
     for i, st in enumerate(steps):
         if i < turn:
@@ -2128,14 +2339,26 @@ def render(ls: LS, task: dict, state: str, info: dict, full: bool = False) -> Tu
             line = re.sub(r"\s+", " ", str(rc.get("commandLine") or rc.get("proposedCommandLine") or "")).strip()
             still = isinstance(st.get("taskDetails"), dict) and str(st.get("status") or "") in UNFINISHED
             if line and not TALK.search(line) and not still:  # ask / tell show up as the talk; a running one below
-                commands.append({"line": line, "code": rc.get("exitCode"), "status": st.get("status", ""),
-                                 "out": outcome(output_text(rc))})
+                code_val = rc.get("exitCode")
+                commands.append({"line": line, "code": code_val, "status": st.get("status", ""),
+                                 "out": outcome(output_text(rc), code_val if isinstance(code_val, int) else None, line)})
     ended = str(s.get("latestExecutorTerminationReason") or "")
     failed = FAILED_ENDS.get(ended) if state == "done" else None
     err = turn_error(steps[turn:], turn)[0] if failed and ended.endswith("_ERROR") else ""
     start = task.get("sent") or parse_ts(str(s.get("createdTime") or "")) or task.get("started") or 0
     stop = parse_ts(str(s.get("lastModifiedTime") or "")) if state != "timeout" else time.time()
-    took = f" in {span((stop or time.time()) - start)}" if start else ""
+    cur_secs = max((stop or time.time()) - start, 0.0) if start else 0.0
+    if turn_num is None and (turn > 0 or total_turns > 1):
+        prior_secs = sum(float(v.get("seconds") or 0) for k, v in (task.get("costs") or {}).items()
+                         if isinstance(v, dict) and k != str(turn))
+        if prior_secs > 0:
+            total_secs = prior_secs + cur_secs
+        else:
+            first_start = parse_ts(str(s.get("createdTime") or "")) or task.get("started") or start
+            total_secs = max((stop or time.time()) - first_start, 0.0) if first_start else cur_secs
+        took = f" in {span(total_secs)}" if (total_secs > 0 or start) else ""
+    else:
+        took = f" in {span(cur_secs)}" if start else ""
     head = {"done": (f"❌ Antigravity task {cid} {failed}{took}" + (f": «{err[:240]}»" if err else ""))
                     if failed else f"✅ Antigravity finished task {cid}{took}",
             "approval": f"⏸ Antigravity task {cid} is waiting for the user's approval in Antigravity",
@@ -2160,19 +2383,23 @@ def render(ls: LS, task: dict, state: str, info: dict, full: bool = False) -> Tu
 
     table = prices()
     use = usage(ls, cid, turn, table)
-    model = task.get("label") or ", ".join(use.get("models") or []) or "?"
-    ran = [x for x in (use.get("by_label") or {}) if x]
+    shown_use = usage(ls, cid, 0, table) if (turn_num is None and (turn > 0 or total_turns > 1)) else use
+    model = task.get("label") or ", ".join(shown_use.get("models") or []) or "?"
+    ran = [x for x in (shown_use.get("by_label") or {}) if x]
     asked_for = str(task.get("label") or "")
     mismatch = (ran and asked_for and asked_for not in ran and "orchestrator" not in asked_for.lower()
                 and "alias" not in asked_for)
     cost = f"Model: {model}"
-    if use.get("calls"):
-        cost += (f" · {use['calls']} model calls{split_text(use.get('by_label') or {})}"
-                 f" · {kilo(use['input'] + use['cached'])} tokens read"
-                 + (f" ({kilo(use['cached'])} from cache)" if use["cached"] else "") + f" · {kilo(use['output'])} written")
-        if use.get("usd"):
-            cost += f" · ≈${use['usd']:.2f} at API prices"
-        first = use.get("first") or {}
+    if shown_use.get("calls"):
+        cost += (f" · {shown_use['calls']} model calls{split_text(shown_use.get('by_label') or {})}"
+                 f" · {kilo(shown_use['input'] + shown_use['cached'])} tokens read"
+                 + (f" ({kilo(shown_use['cached'])} from cache)" if shown_use["cached"] else "")
+                 + f" · {kilo(shown_use['output'])} written")
+        if shown_use.get("usd"):
+            cost += f" · ≈${shown_use['usd']:.2f} at API prices"
+        if turn_num is None and (turn > 0 or total_turns > 1):
+            cost += f" (total across {max(total_turns, 2)} turns)"
+        first = shown_use.get("first") or {}
         if turn == 0 and first.get("input", 0) + first.get("cached", 0) > 0:
             whole = first["input"] + first["cached"]
             cost += (f" · first call {kilo(whole)}, "
@@ -2198,6 +2425,9 @@ def render(ls: LS, task: dict, state: str, info: dict, full: bool = False) -> Tu
         pieces = task.get("pieces") or []
         lines.append(f"Series «{task['series']}», piece {pieces[-1].get('n') if pieces else 1}"
                      f" (the next one: delegate.py next {task['series']} \"…\")")
+    if total_turns:
+        lines.append(f"Turn {shown_turn} of {total_turns}"
+                     + (f" (other turns: delegate.py result {short} --turn N)" if total_turns > 1 else ""))
     window = window_of(model, table)
     if use.get("context", 0) > 0.6 * window:
         lines.append(f"Context: {kilo(use['context'])} of {kilo(window)} tokens — the conversation is nearly full; more "
@@ -2221,6 +2451,11 @@ def render(ls: LS, task: dict, state: str, info: dict, full: bool = False) -> Tu
             lines.append(f"  … and {len(files) - 30} more (delegate.py diff {short} --stat)")
     elif state == "done" and not failed:
         lines += ["", "Files it changed: none through its file tools."]
+    base_dir = os.path.realpath(str(task.get("root") or task.get("cwd") or "")) if (task.get("root") or task.get("cwd")) else ""
+    outside_desk = [f["path"] for f in files if base_dir and not inside(f["path"], base_dir)]
+    if outside_desk:
+        shown_out = ", ".join(outside_desk[:10]) + (f" … and {len(outside_desk) - 10} more" if len(outside_desk) > 10 else "")
+        lines.append(f"Outside the folder: {shown_out}")
     before_dirty = task.get("dirty_before")
     if isinstance(before_dirty, list) and task.get("root"):
         mine = {os.path.normcase(f["path"]) for f in files}
@@ -2232,10 +2467,7 @@ def render(ls: LS, task: dict, state: str, info: dict, full: bool = False) -> Tu
     if commands:
         lines += ["", "Commands it ran (exit code):"]
         for c in commands[-10:]:
-            mark = "✓" if c["code"] == 0 else "✗" if isinstance(c["code"], int) else "·"
-            code = c["code"] if isinstance(c["code"], int) else "?"
-            shown = c["line"] if len(c["line"]) <= 110 else c["line"][:107] + "…"
-            lines.append(f"  {mark} {shown} → {code}" + (f" · {c['out']}" if c["out"] else ""))
+            lines.append(format_command(c))
         if len(commands) > 10:
             lines.append(f"  ({len(commands) - 10} earlier commands not shown)")
     running_bg = [b for b in background_commands(steps[turn:], turn) if b["running"]]
@@ -2265,9 +2497,11 @@ def render(ls: LS, task: dict, state: str, info: dict, full: bool = False) -> Tu
         lines += ["", "Talk with you while it worked:"] + talk
     if final:
         text = clean(final, task)
-        if not full and len(text) > REPORT_LIMIT:
-            text = text[:REPORT_LIMIT].rstrip() + f"\n… [cut — delegate.py result {short} --full]"
-        lines += ["", "The agent's report (its own words — check before you rely on it):", text]
+        if not full and not all_msgs and len(text) > REPORT_LIMIT:
+            text = truncate_report(text, short)
+        label = ("All agent messages of this turn:" if all_msgs else
+                 "The agent's report (its own words — check before you rely on it):")
+        lines += ["", label, text]
     elif state == "done":
         lines += ["", "The agent left no final message" + (" — Antigravity's error above stopped it." if err else ".")]
 
@@ -2438,11 +2672,11 @@ def estimate_text(est: dict) -> str:
 # ─────────────────────────────── commands ───────────────────────────────
 
 def tier_lines(ms: List[dict], default: str, groups: List[dict], sp: Dict[str, dict], now: float,
-               uses: bool, recs: Optional[List[dict]] = None) -> List[str]:
+               uses: bool, recs: Optional[List[dict]] = None, no_claude: bool = False) -> List[str]:
     lines = []
     for t in TIERS:
         try:
-            m, _notes, why = pick(t, ms, default, groups, now)
+            m, _notes, why = pick(t, ms, default, groups, now, no_claude=no_claude)
             speed = speed_text(sp, m["label"])
             lines.append(f"  {t:9} {m['id']:26} {m['label']}" + (f" · {speed}" if speed else ""))
             lines.append(f"            {why}")
@@ -2450,8 +2684,8 @@ def tier_lines(ms: List[dict], default: str, groups: List[dict], sp: Dict[str, d
                 est = estimate_of(m, groups, recs)
                 if est.get("share"):
                     lines.append(f"            a task here: {estimate_text(est)}")
-        except Failure:
-            lines.append(f"  {t:9} nothing has quota left now")
+        except Failure as e:
+            lines.append(f"  {t:9} {e}" if no_claude else f"  {t:9} nothing has quota left now")
         if uses:
             lines.append(f"            for {TIER_USE[t]}")
     return lines
@@ -2497,19 +2731,21 @@ def cmd_models(a) -> int:
     ls, ms, default, groups, sp = backend(a)
     now = time.time()
     table = prices()
+    no_claude = bridge_settings()["no_claude"]
     if a.json:
         tiers = {}
         for t in TIERS:
             try:
-                tiers[t] = pick(t, ms, default, groups, now)[0]["id"]
+                tiers[t] = pick(t, ms, default, groups, now, no_claude=no_claude)[0]["id"]
             except Failure:
                 tiers[t] = None
         print(json.dumps({"models": ms, "default": default, "quota": groups, "tiers": tiers, "speeds": sp,
                           "experimental": {m["id"]: note for m, note in experimental(ms)},
                           "states": {g["name"]: state_of(g, now) for g in groups}}, ensure_ascii=False, indent=1))
         return 0
-    lines = [client_line(), "Quota left:"] + (quota_lines(groups, now) if ls else [CLI_QUOTA])
-    lines += ["", "Tiers (--model) — what each takes now and why:"] + tier_lines(ms, default, groups, sp, now, True)
+    lines = [client_line(), "Quota left:"] + (quota_lines(groups, now) if ls else cli_quota_lines(now))
+    lines += ["", "Tiers (--model) — what each takes now and why:"] + tier_lines(ms, default, groups, sp, now, True,
+                                                                                 no_claude=no_claude)
     lines += experimental_lines(ms, sp)
     lines += ["", "All models (--model <id>): quota left · price · measured speed"]
     for m in ms:
@@ -2525,13 +2761,15 @@ def cmd_budget(a) -> int:
     """Both sides' limits, what each tier takes now, and how much to hand over."""
     ls, ms, default, groups, sp = backend(a)
     now = time.time()
+    no_claude = bridge_settings()["no_claude"]
     lim = claude_limits(a, now)
     cstate, ctext = claude_state(lim, now)
     src = {"given": "", "statusLine": " (from the statusLine)"}.get(lim.get("source") or "", "")
     lines = ["Limits now:", f"  Claude Code, your own plan: {ctext}{src}"
              + {"critical": " → almost used up", "tight": " → getting tight", "ok": " → fine", "unknown": ""}[cstate]]
-    lines += quota_lines(groups, now) if ls else [CLI_QUOTA]
-    lines += ["", "What each tier takes now (--model):"] + tier_lines(ms, default, groups, sp, now, False, records())
+    lines += quota_lines(groups, now) if ls else cli_quota_lines(now)
+    lines += ["", "What each tier takes now (--model):"] + tier_lines(ms, default, groups, sp, now, False, records(),
+                                                                      no_claude=no_claude)
     states = [state_of(g, now) for g in groups]
     exp = experimental(ms)
     if exp:
@@ -2600,7 +2838,7 @@ def start_task(ls: LS, p: dict) -> Tuple[dict, List[str], str, bool]:
     fresh_client()
     if p.get("via") == "cli":  # the Antigravity CLI: no projects, no quotas; one headless agy process per turn
         ms, default = agy_cli.models()
-        model, notes, why = pick(p["model"], ms, default, [])
+        model, notes, why = pick(p["model"], ms, default, [], no_claude=bool(p.get("no_claude")))
         if model["id"] in ("flash_lite", "flash", "pro"):
             raise Failure("the Antigravity CLI takes no alias — give a tier or a model id (delegate.py models --via cli).")
         task = agy_cli.start(p, model, compose(p["brief"], folder, folder, p.get("reference") or ""))
@@ -2609,7 +2847,7 @@ def start_task(ls: LS, p: dict) -> Tuple[dict, List[str], str, bool]:
         raise Failure("this task runs in Antigravity Desktop, which isn't reachable now.")
     ms, default = models(ls)
     groups = quota(ls)
-    model, notes, why = pick(p["model"], ms, default, groups)
+    model, notes, why = pick(p["model"], ms, default, groups, no_claude=bool(p.get("no_claude")))
     found = find_project(folder)
     created = False
     if found:
@@ -2631,7 +2869,8 @@ def start_task(ls: LS, p: dict) -> Tuple[dict, List[str], str, bool]:
             "started": time.time(), "turn": 0, "state": "running", "brief": p["brief"][:400],
             "quota_before": weekly_left(model["label"], groups), "dirty_before": before,
             "claude_session": p.get("claude_session") or "", "heard": 0, "chat": [],
-            "retries_max": int(p.get("retries") or 0), "via": "desktop", "owner": p.get("owner") or ""}
+            "retries_max": int(p.get("retries") or 0), "via": "desktop", "owner": p.get("owner") or "",
+            "no_claude": bool(p.get("no_claude"))}
     if p.get("series"):
         task.update(series=p["series"], series_reference=p.get("reference") or "",
                     pieces=[{"n": int(p.get("piece") or 1), "turn": 0, "at": time.time(), "brief": p["brief"][:200]}])
@@ -2693,7 +2932,7 @@ def cmd_run(a) -> int:
     p = {"brief": brief, "model": a.model, "cwd": folder, "title": a.title, "reference": reference, "series": series,
          "piece": 1, "retries": conf["retries"] if a.retries is None else max(0, min(a.retries, 10)),
          "max_parallel": limit, "claude_session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
-         "owner": owner_of(a), "timeout": a.timeout}
+         "owner": owner_of(a), "timeout": a.timeout, "no_claude": bool(getattr(a, "no_claude", False) or conf["no_claude"])}
     p["via"] = choose_via(getattr(a, "via", None))
     ls = connect() if p["via"] == "desktop" else None
     if a.dry_run:
@@ -2737,7 +2976,7 @@ def dry_run(ls: LS, p: dict) -> int:
     """run --dry-run: what would start, why, and what it is likely to cost — nothing is started."""
     ms, default = models(ls) if ls else agy_cli.models()
     groups = quota(ls) if ls else []
-    model, notes, why = pick(p["model"], ms, default, groups)
+    model, notes, why = pick(p["model"], ms, default, groups, no_claude=bool(p.get("no_claude")))
     recs = records()
     est = estimate_of(model, groups, recs)
     prompt = compose(p["brief"], p["cwd"], p["cwd"], p.get("reference") or "")
@@ -2760,6 +2999,7 @@ def dry_run(ls: LS, p: dict) -> int:
 
 def cmd_wait(a) -> int:
     task = task_for(a.id)
+    warn_via(a, task)
     began = time.time()
     if task["id"].startswith("q-") and task.get("state") in ("canceled", "failed"):
         text, code = queue_report(task)  # it never started: there is no conversation to wait for
@@ -2783,7 +3023,7 @@ def enqueue(p: dict) -> dict:
     rec = {"id": "q-" + uuid.uuid4().hex[:10], "state": "queued", "queued": time.time(), "started": 0,
            "params": p, "title": title_of(p["brief"], p.get("title") or ""), "cwd": p["cwd"], "model": p["model"],
            "label": "", "brief": p["brief"][:400], "claude_session": p.get("claude_session") or "",
-           "series": p.get("series") or ""}
+           "series": p.get("series") or "", "owner": p.get("owner") or "", "via": p.get("via") or "desktop"}
     save(rec)
     return rec
 
@@ -3107,25 +3347,57 @@ def queue_report(q: dict) -> Tuple[str, int]:
             f"(in the background), or take it off the queue → delegate.py cancel {short}."), 3
 
 
+def write_report_out(path: str, text: str) -> None:
+    """Save the full report to FILE and print only its path and first lines."""
+    out_path = os.path.abspath(path)
+    try:
+        parent = os.path.dirname(out_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(out_path, "w", encoding="utf-8") as f:
+            f.write(text + ("\n" if text and not text.endswith("\n") else ""))
+    except OSError as e:
+        raise Failure(f"can't write {path}: {e}")
+    all_lines = text.splitlines()
+    preview_n = 8
+    print(f"Saved full report ({len(all_lines)} lines, {len(text)} chars) to {out_path}")
+    if all_lines:
+        print("\n".join(all_lines[:preview_n]))
+    if len(all_lines) > preview_n:
+        more = len(all_lines) - preview_n
+        print(f"… {more} more line{'s' if more != 1 else ''} in {out_path}")
+
+
 def cmd_result(a) -> int:
     task = task_for(a.id)
+    warn_via(a, task)
     if task["id"].startswith("q-"):
         text, code = queue_report(task)
-        print(text)
+        if getattr(a, "out", None):
+            write_report_out(a.out, text)
+        else:
+            print(text)
         return code
     ls = connect_for(task)
     state, info = state_now(ls, task)
-    text, code, facts = render(ls, task, state, info, full=a.full)
-    fields = recorded(task, "gone" if info.get("gone") else state)
-    shown = shown_end(task, state)
-    if shown:
-        fields["told_add"] = shown  # a watch won't repeat them
-    turn = str(int(task.get("turn") or 0))
-    if state == "done" and facts.get("calls") and turn not in (task.get("costs") or {}):
-        fields["costs"] = dict(task.get("costs") or {}, **{turn: facts})
-    if fields:
-        update(task, **fields)
-    print(text)
+    want_full = bool(a.full or getattr(a, "out", None))
+    text, code, facts = render(ls, task, state, info, full=want_full,
+                               all_msgs=bool(getattr(a, "all", False)),
+                               turn_num=getattr(a, "turn", None))
+    if getattr(a, "turn", None) is None:
+        fields = recorded(task, "gone" if info.get("gone") else state)
+        shown = shown_end(task, state)
+        if shown:
+            fields["told_add"] = shown  # a watch won't repeat them
+        turn = str(int(task.get("turn") or 0))
+        if state == "done" and facts.get("calls") and turn not in (task.get("costs") or {}):
+            fields["costs"] = dict(task.get("costs") or {}, **{turn: facts})
+        if fields:
+            update(task, **fields)
+    if getattr(a, "out", None):
+        write_report_out(a.out, text)
+    else:
+        print(text)
     return code
 
 
@@ -3141,6 +3413,7 @@ def read_message(a, what: str) -> str:
 def cmd_reply(a) -> int:
     """Answer the agent's question, or tell it something while it works: delivered at once, no waiting."""
     task = task_for(a.id)
+    warn_via(a, task)
     message = read_message(a, "reply")
     s, asked = deliver(connect_for(task), task, message)
     if s.get("how") == "queued":
@@ -3181,6 +3454,11 @@ def owner_of(a) -> str:
     return name
 
 
+def task_owner(t: dict) -> str:
+    """The owner of a task record (root field, falling back to params.owner for older queued records)."""
+    return str(t.get("owner") or (t.get("params") or {}).get("owner") or "")
+
+
 def watched(ids: List[str], owner: str = "") -> List[dict]:
     """The tasks `watch` follows: the ids given (a queued one too), or else the ones that this Claude Code session
     started (from this folder, when the session is unknown) in the last day and that aren't over — or are, without
@@ -3195,7 +3473,7 @@ def watched(ids: List[str], owner: str = "") -> List[dict]:
         when = float(t.get("started") or t.get("queued") or 0)
         if time.time() - when > 86400 or (t.get("state") not in NOT_OVER + ("starting",) and not untold_end(t)):
             continue
-        if str(t.get("owner") or "") != owner:
+        if task_owner(t) != owner:
             continue
         cwd = str(t.get("cwd") or "")
         if (t.get("claude_session") == session) if session else (cwd and (inside(cwd, here) or inside(here, cwd))):
@@ -3203,8 +3481,16 @@ def watched(ids: List[str], owner: str = "") -> List[dict]:
     return out
 
 
-CLARIFIED = "Clarification after the check: "  # a short note the agent added after the plugin's Stop check
-SHORT_NOTE = (3, 500)  # lines, characters: a note, not a report
+CLARIFIED = "Then it added: "  # trailing message(s) after the turn's report
+SHORT_NOTE = (3, 500)  # lines, characters: a short note, not a long report
+
+
+def split_turns(steps: List[dict]) -> List[Tuple[int, int]]:
+    """Step index slices (lo, hi) for each turn (delimited by USER_INPUT: brief, then each send/next/reply)."""
+    ui = [i for i, st in enumerate(steps) if str(st.get("type") or "") == "CORTEX_STEP_TYPE_USER_INPUT"]
+    if not ui:
+        return [(0, len(steps))] if steps else []
+    return [(ui[k], ui[k + 1] if k + 1 < len(ui) else len(steps)) for k in range(len(ui))]
 
 
 def turn_messages(steps: List[dict], turn: int) -> List[Tuple[str, bool]]:
@@ -3234,27 +3520,76 @@ def _bare(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[*_`#>|\[\]()~-]+", " ", text or "")).strip().lower()[:6000]
 
 
+def _is_short(text: str) -> bool:
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    return len(lines) <= SHORT_NOTE[0] and len(text) <= SHORT_NOTE[1]
+
+
+def _similar(a: str, b: str) -> bool:
+    ba, bb = _bare(a), _bare(b)
+    if not (ba and bb):
+        return False
+    sm = difflib.SequenceMatcher(None, ba, bb, autojunk=False)
+    return sm.real_quick_ratio() >= 0.8 and sm.quick_ratio() >= 0.8 and sm.ratio() >= 0.8
+
+
 def assemble_report(msgs: List[Tuple[str, bool]]) -> str:
-    """The turn's report from its messages (turn_messages()): the last one — but a later near-repeat of an earlier
-    report replaces it (one copy, the later), and a short note written after a hook sent the report back (the Stop
-    check) goes below the full report as a clarification instead of standing in for it."""
-    best, notes = "", []
-    for text, after_hook in msgs:
-        if not best:
-            best = text
-            continue
-        a, b = _bare(best), _bare(text)
-        sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
-        if a and b and sm.real_quick_ratio() >= 0.8 and sm.quick_ratio() >= 0.8 and sm.ratio() >= 0.8:
-            best, notes = text, []
-            continue
-        lines = [ln for ln in text.splitlines() if ln.strip()]
-        short = len(lines) <= SHORT_NOTE[0] and len(text) <= SHORT_NOTE[1]
-        if after_hook and short and report_head(best)[0] and not report_head(text)[0]:
-            notes.append(re.sub(r"\s+", " ", text).strip())
-            continue
-        best, notes = text, []
-    return best + "".join(f"\n\n{CLARIFIED}{n}" for n in notes)
+    """The turn's report from its messages (turn_messages()): the last message starting with ✅/⚠️/⛔ (or STATUS:),
+    else the last long message, else the last message. Near-repeats of the chosen report replace it (one copy, the
+    later); any further messages after it in the same turn appear below it under «Then it added:»."""
+    texts = [str(t or "").strip() for t, _ in msgs if str(t or "").strip()]
+    if not texts:
+        return ""
+    verdict_idxs = [i for i, t in enumerate(texts) if report_head(t)[0]]
+    if verdict_idxs:
+        idx = verdict_idxs[-1]
+    else:
+        long_idxs = [i for i, t in enumerate(texts) if not _is_short(t)]
+        idx = long_idxs[-1] if long_idxs else len(texts) - 1
+    best = texts[idx]
+    tail: List[str] = []
+    for t in texts[idx + 1:]:
+        if _similar(best, t):
+            best, tail = t, []
+        else:
+            tail.append(t)
+    if not tail:
+        return best
+    if len(tail) == 1 and "\n" not in tail[0]:
+        return f"{best}\n\n{CLARIFIED}{tail[0]}"
+    return f"{best}\n\nThen it added:\n" + "\n\n".join(tail)
+
+
+def format_all_messages(msgs: List[Tuple[str, bool]]) -> str:
+    """All agent messages of a turn in order, for `result --all`."""
+    texts = [str(t or "").strip() for t, _ in msgs if str(t or "").strip()]
+    if not texts:
+        return ""
+    if len(texts) == 1:
+        return texts[0]
+    return "\n\n".join(f"--- message {i} of {len(texts)} ---\n{t}" for i, t in enumerate(texts, 1))
+
+
+def truncate_report(text: str, short: str, limit: int = REPORT_LIMIT) -> str:
+    """Cut a long report on a section or line boundary (never mid-line when newlines exist), noting remaining lines."""
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    floor = int(limit * 0.65)
+    sec = head.rfind("\n\n")
+    if sec >= floor:
+        cut = sec
+    else:
+        nl = head.rfind("\n")
+        if nl > 0:
+            cut = nl
+        else:
+            sp = head.rfind(" ")
+            cut = sp if sp >= floor else limit
+    kept = text[:cut].rstrip()
+    rest = text[cut:].lstrip("\r\n")
+    more = max(len(rest.splitlines()), 1) if rest else 0
+    return f"{kept}\n… {more} more line{'s' if more != 1 else ''} — delegate.py result {short} --full"
 
 
 def report_head(text: str) -> Tuple[str, str]:
@@ -3410,7 +3745,7 @@ def claim_rank(task: dict, w: dict) -> int:
     1 — a general watch (`watch` with no ids) of a task without an owner; 0 — none (a task another agent owns)."""
     if task["id"] in (w.get("named") or []) or task.get("queued_as") in (w.get("named") or []):
         return 2
-    owner = str(task.get("owner") or "")
+    owner = task_owner(task)
     if owner:
         return 2 if w.get("owner") == owner else 0
     return 1 if "rank" not in w or w.get("rank") is None else max(int(w.get("rank") or 0), 1)
@@ -3454,6 +3789,9 @@ def cmd_watch(a) -> int:
     follow = bool(getattr(a, "follow", False))
     owner = owner_of(a)
     tasks = watched(a.ids, owner)
+    if a.ids:
+        for t in tasks:
+            warn_via(a, t)
     if not tasks and not follow:
         print("No running Antigravity tasks to watch (delegate.py list shows the recent ones; watch --follow waits "
               "for new ones).")
@@ -3553,24 +3891,52 @@ def cmd_talk(a) -> int:
     return 0
 
 
+def _diff_path_match(f: dict, w: str) -> bool:
+    """Match a changed file against a path or directory prefix (with or without trailing '/')."""
+    if os.path.isabs(w):
+        wp = os.path.realpath(w)
+        return os.path.normcase(f["path"]) == os.path.normcase(wp) or inside(f["path"], wp)
+    relp = os.path.normcase(f["rel"]).replace("\\", "/").lstrip("/")
+    prefix = os.path.normcase(w).replace("\\", "/").rstrip("/")
+    if prefix in ("", "."):
+        return True
+    return (relp == prefix or relp.endswith("/" + prefix)
+            or relp.startswith(prefix + "/") or ("/" + prefix + "/") in ("/" + relp))
+
+
 def cmd_diff(a) -> int:
     task = task_for(a.id)
-    note = ""
+    warn_via(a, task)
+    all_changes = bool(getattr(a, "all_changes", False))
+    note, other, outside = "", [], []
     if agy_cli.is_cli(task):
-        files, note = agy_cli.changed_files(task)
+        mine, other, outside, note = agy_cli.split_changes(task)
+        files = mine + other if all_changes else mine
     else:
         files = changed_files(connect(), task)
     if a.paths:
         want = [p if os.path.isabs(p) else re.sub(r"^(?:\./)+", "", p.replace("\\", "/")) for p in a.paths]
-        files = [f for f in files if any(f["rel"] == w or f["rel"].endswith("/" + w) or
-                                         os.path.normcase(f["path"]) == os.path.normcase(w) for w in want)]
+        files = [f for f in files if any(_diff_path_match(f, w) for w in want)]
     if note:
         print(f"(Diff: {note}.)")
     if not files:
-        print("No file changes by this task" + (" match those paths." if a.paths else "."))
+        if other and not a.paths and not all_changes:
+            names = ", ".join(f["rel"] for f in other[:8]) + (" …" if len(other) > 8 else "")
+            print(f"No file changes by this task's tools. Also changed in the folder meanwhile: "
+                  f"{len(other)} file{'s' if len(other) != 1 else ''} ({names}) — use --all-changes to see them.")
+        elif outside and not a.paths:
+            print("No file changes in the folder by this task.")
+        else:
+            print("No file changes by this task" + (" match those paths." if a.paths else "."))
+        if outside and not a.paths:
+            shown_out = ", ".join(outside[:10]) + (f" … and {len(outside) - 10} more" if len(outside) > 10 else "")
+            print(f"Outside the folder: {shown_out}")
         return 0
     if a.stat:
         print("\n".join(f"{f['kind']} {f['rel']}  +{f['plus']} −{f['minus']}" for f in files))
+        if outside and not a.paths:
+            shown_out = ", ".join(outside[:10]) + (f" … and {len(outside) - 10} more" if len(outside) > 10 else "")
+            print(f"Outside the folder: {shown_out}")
         return 0
     out: List[str] = []
     for f in files:
@@ -3585,7 +3951,12 @@ def cmd_diff(a) -> int:
         cut = len(out) - a.max_lines
         out = out[:a.max_lines] + [f"… {cut} more lines — narrow it with paths, or --max-lines {len(out)}"]
     print("\n".join(out))
-    print("(Changes in the folder since the task started, as they are now.)" if agy_cli.is_cli(task) else
+    if outside and not a.paths:
+        shown_out = ", ".join(outside[:10]) + (f" … and {len(outside) - 10} more" if len(outside) > 10 else "")
+        print(f"Outside the folder: {shown_out}")
+    print(("(Changes in the folder since the task started, as they are now.)" if all_changes else
+           "(Files touched by this task's tools; use --all-changes for all folder changes.)")
+          if agy_cli.is_cli(task) else
           "(The agent's changes as it left them; later edits to these files aren't shown.)")
     return 0
 
@@ -3608,6 +3979,7 @@ def follow_up(ls: LS, task: dict, message: str) -> dict:
 
 def cmd_send(a) -> int:
     task = task_for(a.id)
+    warn_via(a, task)
     if task["id"].startswith("q-"):
         raise Failure(f"{task['id']} hasn't started yet (it waits in the queue): wait for it first, or cancel it and "
                       "run a new task with the whole brief.")
@@ -3674,6 +4046,7 @@ def cmd_next(a) -> int:
     task = series_task(name)
     if not task:
         raise Failure(f"no series «{name}» — start it with delegate.py run --series {name} … (its first piece).")
+    warn_via(a, task)
     message = read_message(a, "piece")
     if len(message) > BRIEF_LIMIT:  # before waiting for the last piece: it would be refused after the wait anyway
         raise Failure(f"the piece has {len(message)} characters, more than the {BRIEF_LIMIT} a brief takes — nothing "
@@ -3708,7 +4081,8 @@ def cmd_next(a) -> int:
         p = {"brief": brief, "model": a.model or task.get("model") or "standard", "cwd": task.get("cwd") or os.getcwd(),
              "title": f"{name} #{n}", "reference": task.get("series_reference") or "", "series": name, "piece": n,
              "retries": int(task.get("retries_max") or 0), "claude_session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
-             "via": task.get("via") or "desktop", "owner": task.get("owner") or "", "timeout": a.timeout}
+             "via": task.get("via") or "desktop", "owner": task.get("owner") or "", "timeout": a.timeout,
+             "no_claude": bool(task.get("no_claude") or bridge_settings()["no_claude"])}
         new, notes, model_why, created = start_task(ls, p)
         print(f"Piece {n} of «{name}» starts a new conversation ({why}).", flush=True)
         print("\n".join(started_lines(new, notes, model_why, created)), flush=True)
@@ -3734,6 +4108,7 @@ def cmd_series(a) -> int:
                    key=lambda r: float(r.get("started") or 0))
     if not tasks:
         raise Failure(f"no series «{name}».")
+    warn_via(a, tasks[-1])
     ls = discover()
     lines = [f"Series «{name}» ({len(tasks)} conversation{'s' if len(tasks) != 1 else ''}):"]
     for t in tasks:
@@ -3770,6 +4145,7 @@ def cmd_series(a) -> int:
 
 def cmd_cancel(a) -> int:
     task = task_for(a.id, follow=False)
+    warn_via(a, task)
     if task["id"].startswith("q-"):
         deadline, seen = time.time() + 120, [""]
 
@@ -3811,11 +4187,14 @@ def cmd_cancel(a) -> int:
 
 
 def cmd_list(a) -> int:
+    owner = owner_of(a) if getattr(a, "owner", None) else ""
     every = [r for r in records() if r.get("state") != "started"]  # a queued task that started is listed as itself
+    if owner:
+        every = [r for r in every if task_owner(r) == owner]
     queue = sorted((r for r in every if r.get("state") in ("queued", "starting")), key=lambda r: float(r.get("queued") or 0))
     tasks = [r for r in every if r not in queue][:a.limit]
     if not tasks and not queue:
-        print("No delegated tasks yet.")
+        print(f"No delegated tasks for owner {owner}." if owner else "No delegated tasks yet.")
         return 0
     ls = discover()  # just a list: don't start Antigravity for it
     try:
@@ -3879,10 +4258,21 @@ def cmd_list(a) -> int:
 
 def cmd_settings(a) -> int:
     """Show or change the bridge's own defaults."""
-    changes = {k: v for k, v in (("max_parallel", a.max_parallel), ("retries", a.retries)) if v is not None}
-    for key, v in changes.items():
-        if not 0 <= v <= (50 if key == "max_parallel" else 10):
-            raise Failure(f"--{key.replace('_', '-')} must be between 0 and {50 if key == 'max_parallel' else 10}.")
+    changes: Dict[str, object] = {}
+    if a.max_parallel is not None:
+        if not 0 <= a.max_parallel <= 50:
+            raise Failure("--max-parallel must be between 0 and 50.")
+        changes["max_parallel"] = a.max_parallel
+    if a.retries is not None:
+        if not 0 <= a.retries <= 10:
+            raise Failure("--retries must be between 0 and 10.")
+        changes["retries"] = a.retries
+    if a.via is not None:
+        changes["via"] = a.via
+    if a.no_launch is not None:
+        changes["no_launch"] = a.no_launch == "on"
+    if a.no_claude is not None:
+        changes["no_claude"] = a.no_claude == "on"
     if changes:
         try:
             with open(BRIDGE_SETTINGS, encoding="utf-8") as f:
@@ -3896,14 +4286,25 @@ def cmd_settings(a) -> int:
             json.dump(stored, f, indent=1)
         compat.replace(tmp, BRIDGE_SETTINGS)
     s = bridge_settings()
+    via_desc = {"auto": "Antigravity Desktop when it answers, else the CLI",
+                "desktop": "Antigravity Desktop",
+                "cli": "Antigravity CLI (agy, headless)"}.get(s["via"], s["via"])
     print(("Saved. " if changes else "") + "The bridge's defaults (delegate.py settings; per task: run --max-parallel / "
-          "--retries):")
+          "--retries / --via):")
     print(f"  max-parallel {s['max_parallel']}: " + (f"at most {s['max_parallel']} tasks run at once — more wait in a "
                                                      "queue and start by themselves" if s["max_parallel"] else
                                                      "no limit (0) — every run starts at once"))
     print(f"  retries {s['retries']}: " + (f"a task Antigravity stops with an error is resumed up to {s['retries']} "
                                            "time(s)" if s["retries"] else "no automatic resume (0)"))
-    for var in ("AGP_DELEGATE_MAX_PARALLEL", "AGP_DELEGATE_RETRIES"):
+    print(f"  via {s['via']}: {via_desc}")
+    print(f"  no-launch {'on' if s['no_launch'] else 'off'}: "
+          + ("never start Antigravity Desktop automatically" if s["no_launch"]
+             else "start Antigravity Desktop when needed"))
+    print(f"  no-claude {'on' if s['no_claude'] else 'off'}: "
+          + ("tiers skip Claude models (Gemini only)" if s["no_claude"]
+             else "tiers may fall back to Claude when Gemini quota is out"))
+    for var in ("AGP_DELEGATE_MAX_PARALLEL", "AGP_DELEGATE_RETRIES", "AGP_DELEGATE_VIA",
+                "AGP_DELEGATE_NO_LAUNCH", "AGP_DELEGATE_NO_CLAUDE"):
         if os.environ.get(var):
             print(f"  ({var}={os.environ[var]} overrides the saved value)")
     return 0
@@ -3911,6 +4312,14 @@ def cmd_settings(a) -> int:
 
 def cmd_wake(a) -> int:
     """Start Antigravity if it isn't running, and wait until its language server answers and lists its models."""
+    if getattr(a, "via", None) == "cli":
+        if not agy_cli.available():
+            raise Failure(agy_cli.NOT_INSTALLED)
+        print("Antigravity CLI (agy) needs no wake — it starts per task.")
+        return 0
+    if no_launch_reason() == "settings" and not discover():
+        raise Failure("Antigravity Desktop launch is disabled by settings (delegate.py settings --no-launch off to "
+                      "enable) — nothing was started.")
     began = time.time()
     ls = connect(timeout=a.timeout)
     n = ready_models(ls, began + max(a.timeout, 1.0))
@@ -3931,7 +4340,8 @@ def cmd_estimate(a) -> int:
     filled = backfill(ls, recs) if ls else 0
     if filled:
         recs = records()
-    m, _notes, why = pick(a.model, ms, default, groups, now)
+    no_claude = bridge_settings()["no_claude"]
+    m, _notes, why = pick(a.model, ms, default, groups, now, no_claude=no_claude)
     est = estimate_of(m, groups, recs)
     lines = [f"--model {a.model} → {m['label']} ({why}):", f"  {estimate_text(est)}"]
     if est.get("share"):
@@ -3943,12 +4353,12 @@ def cmd_estimate(a) -> int:
     lines += ["", "Every tier now:"]
     for t in TIERS:
         try:
-            tm, _n, _w = pick(t, ms, default, groups, now)
+            tm, _n, _w = pick(t, ms, default, groups, now, no_claude=no_claude)
         except Failure:
             lines.append(f"  {t:9} nothing has quota left now")
             continue
         lines.append(f"  {t:9} {tm['label']}: {estimate_text(estimate_of(tm, groups, recs))}")
-    lines += ["", "Quota left:"] + (quota_lines(groups, now) if ls else [CLI_QUOTA])
+    lines += ["", "Quota left:"] + (quota_lines(groups, now) if ls else cli_quota_lines(now))
     if filled:
         lines.append(f"(Read the cost of {filled} earlier task{'s' if filled != 1 else ''} from Antigravity for this.)")
     print("\n".join(lines))
@@ -3964,14 +4374,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="delegate.py", description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd")
+    via_help = "Antigravity Desktop or the CLI (default: AGP_DELEGATE_VIA, settings --via, else auto)"
     p = sub.add_parser("budget", help="limits left on both sides, the model each tier takes now, how much to hand over")
     p.add_argument("--claude-5h", help="Claude Code's own 5-hour use in percent, as get_usage or /usage shows it "
                                        "(optionally @<reset time>)")
     p.add_argument("--claude-week", help="Claude Code's own weekly use in percent (optionally @<reset time>)")
-    p.add_argument("--via", choices=VIAS, help="Antigravity Desktop or the CLI (default: AGP_DELEGATE_VIA, else auto)")
+    p.add_argument("--via", choices=VIAS, help=via_help)
     p = sub.add_parser("models", help="every model: quota left, price, measured speed; the tiers")
     p.add_argument("--json", action="store_true")
-    p.add_argument("--via", choices=VIAS, help="Antigravity Desktop or the CLI (default: AGP_DELEGATE_VIA, else auto)")
+    p.add_argument("--via", choices=VIAS, help=via_help)
     p = sub.add_parser("run", help="start a task (and wait for it)")
     p.add_argument("brief", nargs="?", help="the task; omit it (or '-') to read stdin")
     p.add_argument("--model", "-m", default="standard", help="tier (fast, standard, strong, ultra, claude), model id or label")
@@ -3987,13 +4398,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--retries", type=int, help="resumes after Antigravity stops it with an error (default: settings, 2)")
     p.add_argument("--max-parallel", type=int, help="queue it while this many tasks run (default: settings; 0: no limit)")
     p.add_argument("--dry-run", action="store_true", help="show the model, why, and the expected cost; start nothing")
+    p.add_argument("--no-claude", action="store_true", help="skip Claude models in tiers (default: settings --no-claude)")
     p.add_argument("--via", choices=VIAS, help="where it runs: Antigravity Desktop, the Antigravity CLI (agy, "
-                   "headless), or auto — Desktop when it answers, else the CLI (default: AGP_DELEGATE_VIA, else auto)")
+                   "headless), or auto — Desktop when it answers, else the CLI (default: AGP_DELEGATE_VIA, settings --via, else auto)")
     p.add_argument("--owner", help="the name of the agent this task belongs to: `watch --owner NAME` takes only its "
                                    "own (default: AGP_DELEGATE_OWNER)")
     p = sub.add_parser("estimate", help="what a task costs here on each tier, from your past tasks")
     p.add_argument("--model", "-m", default="standard", help="tier, model id or label (default standard)")
-    p.add_argument("--via", choices=VIAS, help="Antigravity Desktop or the CLI (default: AGP_DELEGATE_VIA, else auto)")
+    p.add_argument("--via", choices=VIAS, help=via_help)
     p = sub.add_parser("next", help="the next piece of a series, in the same conversation")
     p.add_argument("name")
     p.add_argument("message", nargs="*", help="the piece's brief ('-' or nothing: read stdin)")
@@ -4002,24 +4414,35 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--model", "-m", help="for a fresh conversation: the model (default: the series' own)")
     p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     p.add_argument("--no-wait", action="store_true")
+    p.add_argument("--via", choices=VIAS, help=via_help)
     p = sub.add_parser("series", help="the pieces of a series and how each ended")
     p.add_argument("name")
+    p.add_argument("--via", choices=VIAS, help=via_help)
     p = sub.add_parser("wait", help="wait for a task and print its report")
     p.add_argument("id")
     p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
+    p.add_argument("--via", choices=VIAS, help=via_help)
     p = sub.add_parser("result", help="the report of a task")
     p.add_argument("id")
     p.add_argument("--full", action="store_true", help="the agent's whole last message")
+    p.add_argument("--all", action="store_true", help="all agent messages of the turn, in order")
+    p.add_argument("--turn", type=int, metavar="N", help="report of the N-th turn (1 = brief, then each send/next/reply)")
+    p.add_argument("--out", metavar="FILE", help="save the full report to FILE and print only its path and first lines")
+    p.add_argument("--via", choices=VIAS, help=via_help)
     p = sub.add_parser("diff", help="the agent's changes as a unified diff")
     p.add_argument("id")
     p.add_argument("paths", nargs="*")
     p.add_argument("--stat", action="store_true")
+    p.add_argument("--all-changes", action="store_true",
+                   help="for CLI tasks: include all changes in the folder since the task started, not only files touched by the agent's tools")
     p.add_argument("--max-lines", type=int, default=600)
+    p.add_argument("--via", choices=VIAS, help=via_help)
     p = sub.add_parser("send", help="a follow-up message in the same conversation")
     p.add_argument("id")
-    p.add_argument("message", nargs="?")
+    p.add_argument("message", nargs="?", help="the text ('-' or nothing: read stdin)")
     p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     p.add_argument("--no-wait", action="store_true")
+    p.add_argument("--via", choices=VIAS, help=via_help)
     p = sub.add_parser("watch", help="for the Monitor tool: one numbered line per event (questions, messages, "
                                      "approvals, resumes, the end) until the tasks are over")
     p.add_argument("ids", nargs="*", help="task ids (default: the tasks this session started that aren't over)")
@@ -4028,22 +4451,31 @@ def main(argv: Optional[List[str]] = None) -> int:
                                    "only tasks run without an owner)")
     p.add_argument("--timeout", type=float, default=WATCH_TIMEOUT, help="seconds before it stops (default 1780, just "
                                                                         "under the Monitor tool's limit; 0: no limit)")
+    p.add_argument("--via", choices=VIAS, help=via_help)
     p = sub.add_parser("reply", help="answer the agent's question, or tell it something while it works")
     p.add_argument("id")
     p.add_argument("message", nargs="*", help="the text ('-' or nothing: read stdin)")
+    p.add_argument("--via", choices=VIAS, help=via_help)
     for verb in TALK_KINDS:
         p = sub.add_parser(verb, help=("run by the Antigravity agent: " + ("a question for Claude Code" if verb == "ask"
                                                                            else "a message for Claude Code")))
         p.add_argument("text", nargs="*")
     p = sub.add_parser("cancel", help="stop a task, or take a queued one off the queue")
     p.add_argument("id")
+    p.add_argument("--via", choices=VIAS, help=via_help)
     p = sub.add_parser("list", help="recent tasks, the queue first")
     p.add_argument("--limit", type=int, default=15)
-    p = sub.add_parser("settings", help="the bridge's defaults: tasks at once (a queue for more), resumes after errors")
+    p.add_argument("--owner", help="only the tasks run with this --owner")
+    p.add_argument("--via", choices=VIAS, help=via_help)
+    p = sub.add_parser("settings", help="the bridge's defaults: concurrency, error resumes, backend, Desktop auto-launch")
     p.add_argument("--max-parallel", type=int, help="tasks running at once; more wait in a queue (0: no limit)")
     p.add_argument("--retries", type=int, help="resumes per task after Antigravity stops it with an error (0: none)")
+    p.add_argument("--via", choices=VIAS, help="default backend: auto, desktop or cli")
+    p.add_argument("--no-launch", choices=("on", "off"), help="never start Antigravity Desktop automatically (on/off)")
+    p.add_argument("--no-claude", choices=("on", "off"), help="skip Claude models in tiers (on/off)")
     p = sub.add_parser("wake", help="start Antigravity if it isn't running and wait until it is ready")
     p.add_argument("--timeout", type=float, default=START_TIMEOUT, help="seconds to wait (default 180)")
+    p.add_argument("--via", choices=VIAS, help=via_help)
     sub.add_parser("statusline", help="as Claude Code's statusLine command: remember its rate_limits for budget")
     sub.add_parser("supervise", help="(starts by itself) start queued tasks, resume tasks stopped by an error")
     p = sub.add_parser("cli-turn", help=argparse.SUPPRESS)  # (started by itself) one turn of an Antigravity CLI task
@@ -4051,8 +4483,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("n", type=int)
     a, extra = ap.parse_known_args(argv)
     # Before Python 3.12, argparse doesn't give a text that follows an option to the positional before the option
-    # (`next NAME --fresh "…"`, `send ID --no-wait "…"`): those words come back unparsed. They are the text.
-    if extra and a.cmd in ("next", "reply", "send") and not any(x.startswith("-") for x in extra):
+    # (`next NAME --fresh "…"`, `send ID --no-wait "…"`, `next NAME --fresh -`): those words come back unparsed.
+    if extra and a.cmd in ("next", "reply", "send") and not any(x.startswith("-") and x != "-" for x in extra):
         if isinstance(a.message, list):
             a.message = list(a.message) + extra
         elif not a.message:

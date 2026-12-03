@@ -51,7 +51,8 @@ CLI_LOCAL_BIN = os.path.join("~", ".local", "bin", CLI_BIN)
 
 def run(cmd: List[str], timeout: float = 5.0, stdin: Optional[str] = None, cwd: Optional[str] = None) -> Tuple[int, str]:
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, input=stdin, cwd=cwd)
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                           input=stdin, cwd=cwd, **compat.no_window())
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     except (OSError, subprocess.TimeoutExpired) as e:
         return 127, str(e)
@@ -411,7 +412,7 @@ def hook_selftest() -> List[str]:
             r = subprocess.run([py, instr], input=json.dumps({
                 "conversationId": SELFTEST_ID, "transcriptPath": tp, "modelName": "Gemini 4 Carbon (High)"
             }, ensure_ascii=False), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
-                cwd=PLUGIN, env=dict(os.environ, AGP_QUOTA_CACHE=qcache))
+                cwd=PLUGIN, env=dict(os.environ, AGP_QUOTA_CACHE=qcache), **compat.no_window())
             res = (r.stdout or "") + (r.stderr or "")
             ok = r.returncode == 0 and "<quota" in res and "week 8.0% left" in res
             out.append(f"{OK if ok else BAD} quota (PreInvocation): при низком лимите агент видит остаток и советы экономии"
@@ -609,7 +610,8 @@ def hook_selftest() -> List[str]:
                 r = subprocess.run([py, stop], input=json.dumps({
                     "conversationId": SELFTEST_ID, "transcriptPath": tp, "artifactDirectoryPath": art,
                     "workspacePaths": [ws], "terminationReason": "NO_TOOL_CALL", "fullyIdle": True, "executionNum": 0
-                }, ensure_ascii=False), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, cwd=PLUGIN, env=env_ci)
+                }, ensure_ascii=False), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+                    cwd=PLUGIN, env=env_ci, **compat.no_window())
                 nudge = (r.returncode, (r.stdout or "") + (r.stderr or ""))
             except (OSError, subprocess.TimeoutExpired) as e:
                 nudge = (127, str(e))
@@ -836,8 +838,37 @@ def cli_status() -> List[str]:
                 out.append(f"{OK} настройки `{CLI_SETTINGS_PATH}`: читается (JSON)")
         except (OSError, ValueError):
             out.append(f"{WARN} настройки `{CLI_SETTINGS_PATH}`: не JSON")
+    mcp_line = cli_mcp_line()
+    if mcp_line:
+        out.append(mcp_line)
     out.append("ℹ️ в CLI нет панели «Расход токенов» и автоматизаций (/schedule-task)")
     return out
+
+
+def cli_mcp_line() -> str:
+    """MCP tool permissions in ~/.gemini/antigravity-cli/settings.json for headless CLI tasks."""
+    try:
+        sys.path.insert(0, os.path.join(PLUGIN, "skills", "settings", "scripts"))
+        import cli_mcp
+        st = cli_mcp.status(plugin_dir=PLUGIN)
+    except Exception:
+        return ""
+    if st.get("error"):
+        return ""
+    total = int(st.get("tools_total") or 0)
+    allowed = int(st.get("tools_allowed") or 0)
+    if total == 0 and int(st.get("browser_total") or 0) == 0:
+        return ""
+    br_allowed = int(st.get("browser_allowed") or 0)
+    br_total = int(st.get("browser_total") or 0)
+    if br_total > 0 and br_allowed == br_total:
+        br = "да"
+    elif br_allowed > 0:
+        br = f"частично ({br_allowed} из {br_total})"
+    else:
+        br = "нет"
+    mark = OK if (total > 0 and allowed == total) else "ℹ️"
+    return f"{mark} MCP-инструменты в CLI-заданиях: разрешено {allowed} из {total}; браузер — {br}"
 
 
 def _human_age(at: object) -> str:
@@ -1136,14 +1167,50 @@ def browser_status() -> List[str]:
         st = bmod.hub_status_live(timeout=1.0)
         raw_paired = bmod._read_json(bmod.PAIRED_JSON)
         paired_list = raw_paired.get("browsers") if isinstance(raw_paired, dict) else (raw_paired if isinstance(raw_paired, list) else [])
-        paired_n = len([b for b in (paired_list or []) if isinstance(b, dict) and b.get("id")])
+        paired_entries = [b for b in (paired_list or []) if isinstance(b, dict) and b.get("id")]
+        paired_n = len(paired_entries)
+        local_paired = any(
+            str(b.get("last_ip") or "") and bmod.is_local_ip(str(b.get("last_ip") or ""))
+            for b in paired_entries
+        )
+
+        def _connect_hints(lan_on: bool, port: int, running: bool) -> List[str]:
+            hints: List[str] = []
+            if local_paired:
+                wait_txt = "откройте Chrome (расширение подключится само за ~30 с)" if running else "откройте Chrome (после запуска хаба расширение подключится само за ~30 с)"
+                hints.append(f"ℹ️ локальный браузер: {wait_txt}")
+            else:
+                hints.append(
+                    "ℹ️ локальный браузер: установите расширение: "
+                    f"chrome://extensions → Режим разработчика → Загрузить распакованное расширение → {bmod.PERM_EXT_DIR}"
+                )
+            if lan_on:
+                addrs = bmod.lan_ipv4_addresses()
+                addr_txt = ", ".join(f"{ip}:{port}" for ip in addrs[:3]) if addrs else f"<IP>:{port}"
+                hints.append(f"ℹ️ устройство в LAN: `browser.py pair` (адрес хаба: {addr_txt})")
+            else:
+                hints.append(f"ℹ️ устройство в LAN: `browser.py lan on`, затем `browser.py pair` (порт хаба {port})")
+            return hints
+
         if st is not None:
-            lan_txt = "вкл" if st.get("lan") else "выкл"
-            return [f"{OK} хаб запущен (pid {st.get('pid')}) на {st.get('bind')}:{st.get('port')} (LAN {lan_txt}) · "
-                    f"подключено {st.get('connected', 0)}, сопряжено {st.get('paired', paired_n)}"]
-        lan_txt = "вкл" if cfg.get("lan") else "выкл"
-        return [f"ℹ️ хаб не запущен (порт {cfg.get('port', 8765)}, LAN {lan_txt}) · сопряжено {paired_n} — "
-                f"запуск: `browser.py hub start`, сопряжение: `browser.py pair`"]
+            lan_on = bool(st.get("lan"))
+            port = int(st.get("port") or cfg.get("port", 8765))
+            connected_n = int(st.get("connected") or 0)
+            lines = [
+                f"{OK} хаб запущен (pid {st.get('pid')}) на {st.get('bind')}:{port} (LAN {'вкл' if lan_on else 'выкл'}) · "
+                f"подключено {connected_n}, сопряжено {st.get('paired', paired_n)}"
+            ]
+            if connected_n == 0:
+                lines.extend(_connect_hints(lan_on, port, running=True))
+            return lines
+        lan_on = bool(cfg.get("lan"))
+        port = int(cfg.get("port", 8765))
+        lines = [
+            f"ℹ️ хаб не запущен (порт {port}, LAN {'вкл' if lan_on else 'выкл'}) · сопряжено {paired_n} — "
+            "запуск: `browser.py hub start`"
+        ]
+        lines.extend(_connect_hints(lan_on, port, running=False))
+        return lines
     except Exception as e:
         return [f"{BAD} /browser не загрузился: {e}"]
 

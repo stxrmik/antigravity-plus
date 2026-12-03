@@ -408,6 +408,7 @@ html, body {
 
 .update-banner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -422,6 +423,13 @@ html, body {
   font-weight: 500;
   color: var(--text);
   min-width: 0;
+}
+
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 /* Main Scroll Area */

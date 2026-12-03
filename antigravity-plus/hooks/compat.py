@@ -129,9 +129,22 @@ def browsers() -> List[str]:
                     "microsoft-edge", "microsoft-edge-stable", "chrome", "msedge"]
 
 
+CREATE_NO_WINDOW = 0x08000000
+NO_WINDOW = {"creationflags": CREATE_NO_WINDOW} if WINDOWS else {}
+
+
+def no_window(flags: int = 0) -> dict:
+    """Subprocess kwargs that hide the console window on Windows (CREATE_NO_WINDOW = 0x08000000),
+    merging with any existing creationflags (DETACHED_PROCESS, CREATE_NEW_PROCESS_GROUP, etc.)."""
+    if WINDOWS:
+        return {"creationflags": int(flags) | CREATE_NO_WINDOW}
+    return {}  # creationflags is Windows-only: anything but 0 makes subprocess raise ValueError elsewhere
+
+
 def run(cmd: List[str], timeout: float = 10) -> str:
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                           **no_window())
         return r.stdout if r.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired):
         return ""
@@ -548,7 +561,7 @@ def agy_version() -> str:
         if exe:
             try:
                 out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=2,
-                                     encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+                                     encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, **no_window())
                 m = re.search(r"\d+\.\d+(?:\.\d+)?", (out.stdout or "") + " " + (out.stderr or ""))
                 _AGY_VERSION = m.group(0) if m else ""
             except (OSError, subprocess.SubprocessError, ValueError):
@@ -619,7 +632,7 @@ def kill_tree(pid: int) -> None:
         subprocess.run(
             ["taskkill", "/PID", str(pid), "/T", "/F"],
             capture_output=True,
-            creationflags=0x08000000,
+            **no_window(),
         )
         return
     import signal

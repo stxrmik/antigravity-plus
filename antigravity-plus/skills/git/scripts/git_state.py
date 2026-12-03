@@ -26,6 +26,9 @@ import subprocess
 import sys
 from typing import Dict, List, Optional, Tuple
 
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "hooks")))
+import compat  # noqa: E402
+
 QUIET_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "PAGER": "cat", "GH_PAGER": "cat", "GH_PROMPT_DISABLED": "1",
              "GH_NO_UPDATE_NOTIFIER": "1", "NO_COLOR": "1", "GIT_EDITOR": "true", "LC_ALL": "C", "LANG": "C"}
 SHOW = 8  # files listed per kind
@@ -34,7 +37,8 @@ SHOW = 8  # files listed per kind
 def run(cmd: List[str], cwd: str, timeout: float = 15) -> Tuple[int, str, str]:
     try:
         r = subprocess.run(cmd, cwd=cwd, env=dict(os.environ, **QUIET_ENV), capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+                           encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL,
+                           **compat.no_window())
         return r.returncode, r.stdout, r.stderr
     except subprocess.TimeoutExpired:
         return 124, "", f"timed out after {timeout:.0f} s"

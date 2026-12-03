@@ -749,7 +749,7 @@ def _bounded(cmd: List[str], cwd: str, timeout: float, limit: int) -> Tuple[Opti
     True) when it can't run here or fails by itself (no git, not a repository)."""
     try:
         p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                             env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+                             env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"), **compat.no_window())
     except OSError:
         return None, True
     cut: List[bool] = []
@@ -955,7 +955,7 @@ def _in_repo(ws: str, needle: str) -> bool:
         return False
     try:
         r = subprocess.run(["git", "grep", "--untracked", "-q", "-i", "-F", "-e", needle], cwd=ws, capture_output=True,
-                           timeout=4)
+                           timeout=4, **compat.no_window())
         return r.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False

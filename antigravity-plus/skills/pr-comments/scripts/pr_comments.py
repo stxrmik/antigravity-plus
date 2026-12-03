@@ -22,6 +22,9 @@ import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "hooks")))
+import compat  # noqa: E402
+
 QUIET_ENV = {
     "GIT_TERMINAL_PROMPT": "0",
     "GH_PROMPT_DISABLED": "1",
@@ -171,6 +174,7 @@ def run_gh(args: List[str], cwd: str, timeout: float = 30.0) -> Tuple[int, str, 
             errors="replace",
             timeout=timeout,
             stdin=subprocess.DEVNULL,
+            **compat.no_window(),
         )
         return r.returncode, r.stdout or "", r.stderr or ""
     except subprocess.TimeoutExpired:

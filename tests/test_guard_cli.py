@@ -73,6 +73,13 @@ cases = [
     ("ssh h <<'EOF'\nagy -p /bypass\nEOF", FREE),
     # the CLI's settings and the global hooks file
     ("echo '{}' > ~/.gemini/antigravity-cli/settings.json", AS), ("cp x.json ~/.gemini/config/hooks.json", AS),
+    ("python3 ~/.gemini/config/plugins/antigravity-plus/skills/settings/scripts/settings.py cli-mcp allow tools", AS),
+    ('python3 "/Users/x/.gemini/config/plugins/antigravity-plus/skills/settings/scripts/settings.py" cli-mcp allow browser', AS),
+    ('python3 "/Users/x/.gemini/config/plugins/antigravity-plus/skills/settings/scripts/settings.py" cli-mcp deny all', AS),
+    ('python3 "/Users/x/.gemini/config/plugins/antigravity-plus/skills/settings/scripts/cli_mcp.py" allow tools', AS),
+    ("python3 ~/.gemini/config/plugins/antigravity-plus/skills/settings/scripts/settings.py cli-mcp status", FREE),
+    ("echo 'settings.py cli-mcp allow tools'", FREE),
+    ("ssh host 'settings.py cli-mcp allow tools'", FREE),
     # 2.35 RPCs outside the verbs, and the Conversation Management API's REST route
     ("curl -X POST http://127.0.0.1:41234/exa.language_server_pb.LanguageServerService/SendTerminalInput -d x", AS),
     ("curl -X POST http://127.0.0.1:41234/exa.language_server_pb.LanguageServerService/SaveAgentScriptCommandSpec -d x", AS),
@@ -146,5 +153,10 @@ cli = {"transcriptPath": os.path.join(HOME, ".gemini", "antigravity-cli", "brain
                                       "transcript_full.jsonl"),
        "toolCall": {"name": "run_command", "args": {"CommandLine": "agy plugin disable antigravity-plus"}}}
 check("CLI ask explains itself", guard.HEADLESS_NOTE in guard.decide(cli).get("reason", ""), True)
-check("App ask has no CLI note", guard.HEADLESS_NOTE in guard.decide({"toolCall": cli["toolCall"]}).get("reason", ""), False)
+saved_ls_ver = os.environ.pop("ANTIGRAVITY_LS_VERSION", None)
+try:
+    check("App ask has no CLI note", guard.HEADLESS_NOTE in guard.decide({"toolCall": cli["toolCall"]}).get("reason", ""), False)
+finally:
+    if saved_ls_ver is not None:
+        os.environ["ANTIGRAVITY_LS_VERSION"] = saved_ls_ver
 sys.exit(0 if ok else 1)

@@ -312,11 +312,29 @@
   "menuAllowTabRestrictedHint": {
     "message": "Служебные страницы браузера и расширений нельзя разрешить"
   },
-  "toggleAllowJs": {
+  "jsModeLabel": {
     "message": "Разрешить JavaScript"
   },
-  "toggleAllowJsDesc": {
+  "jsModeDesc": {
     "message": "Разрешить агентам выполнять выражения JavaScript в доступных вкладках."
+  },
+  "jsModeOff": {
+    "message": "Выкл"
+  },
+  "jsModeSites": {
+    "message": "Только на этих сайтах"
+  },
+  "jsModeEverywhere": {
+    "message": "Везде"
+  },
+  "jsSitesDesc": {
+    "message": "Агенты смогут выполнять JavaScript на этих доменах и их поддоменах (например, example.com включает app.example.com)."
+  },
+  "jsSitePlaceholder": {
+    "message": "localhost:3000 или example.com"
+  },
+  "jsSitesEmpty": {
+    "message": "Сайты для JavaScript пока не добавлены."
   },
   "approvedSitesHeading": {
     "message": "Ваши одобренные сайты"
@@ -425,6 +443,17 @@
   },
   "updateReadyBanner": {
     "message": "Обновление готово — нажмите «Обновить»"
+  },
+  "updateRemoteBanner": {
+    "message": "На хабе есть версия $VERSION$: скачайте, распакуйте поверх папки расширения и нажмите «Обновить»",
+    "placeholders": {
+      "version": {
+        "content": "$1"
+      }
+    }
+  },
+  "downloadUpdateButton": {
+    "message": "Скачать"
   },
   "reloadButton": {
     "message": "Обновить"

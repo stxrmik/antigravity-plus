@@ -84,6 +84,61 @@ with open(probe2, "w", encoding="utf-8") as f:
             "subprocess.run(['git'], capture_output=True, text=True, encoding='utf-8')\n")
 check("the check itself catches a pipe in the code page", locale_pipes(probe2) == [f"{label(probe2)}:2"],
       locale_pipes(probe2))
+# On Windows without a parent console (Claude Code / Antigravity), every console subprocess without CREATE_NO_WINDOW
+# (0x08000000) flashes a visible cmd window. Every subprocess call in hooks, bridge and skills must pass
+# compat.no_window() / NO_WINDOW / creationflags (or be marked `# window: wanted` for intentional GUI launches).
+def windowed_subprocesses(path):
+    with open(path, encoding="utf-8") as f:
+        src = f.read()
+    lines = src.splitlines()
+    tree = ast.parse(src, path)
+    out = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        if not (isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess"
+                and node.func.attr in ("run", "Popen", "check_output", "call", "check_call")):
+            continue
+        end = getattr(node, "end_lineno", node.lineno) or node.lineno
+        if any("# window: wanted" in lines[i - 1] for i in range(node.lineno, min(end, len(lines)) + 1)):
+            continue
+        if any(k.arg == "creationflags" for k in node.keywords):
+            continue
+        ok_unpack = False
+        for k in node.keywords:
+            if k.arg is not None:
+                continue
+            expr_src = ast.get_source_segment(src, k.value) or ""
+            if any(tok in expr_src for tok in ("no_window", "NO_WINDOW", "HIDE", "detach_kwargs")):
+                ok_unpack = True
+                break
+            if isinstance(k.value, ast.Name):
+                ctx = "\n".join(lines[max(0, node.lineno - 40):node.lineno])
+                if any(tok in ctx for tok in ("creationflags", "no_window(", "NO_WINDOW", "0x08000000", "CREATE_NO_WINDOW")):
+                    ok_unpack = True
+                    break
+        if not ok_unpack:
+            out.append(f"{label(path)}:{node.lineno}")
+    return out
+def _in_no_window_scope(path):
+    rel = label(path)
+    return rel.startswith((
+        os.path.join("antigravity-plus", "hooks") + os.sep,
+        os.path.join("antigravity-plus", "skills") + os.sep,
+        os.path.join("claude-code", "skills", "antigravity", "scripts") + os.sep,
+    ))
+win_bad = [x for p in plugin_files if _in_no_window_scope(p) for x in windowed_subprocesses(p)]
+check("every subprocess call in hooks, bridge and skills hides the console window on Windows (or has # window: wanted)",
+      not win_bad, win_bad)
+probe3 = os.path.join(SP, "probe3.py")
+with open(probe3, "w", encoding="utf-8") as f:
+    f.write("import subprocess\n"
+            "subprocess.run(['git'])\n"
+            "subprocess.run(['git'], **compat.no_window())\n"
+            "subprocess.run(['git'], creationflags=0x08000000)\n"
+            "subprocess.run(['open', '-a', 'App'])  # window: wanted\n")
+check("the check itself catches a subprocess call without CREATE_NO_WINDOW",
+      windowed_subprocesses(probe3) == [f"{label(probe3)}:2"], windowed_subprocesses(probe3))
 # /handoff's list of recent work: crashed with a NameError from 0.11.0 to 0.15.0 whenever there was something to list
 ws = os.path.join(SP, "hf_ws"); os.makedirs(ws)
 sys.path.insert(0, os.path.join(PLUGIN, "skills", "memory", "scripts")); sys.path.insert(0, os.path.join(PLUGIN, "hooks"))

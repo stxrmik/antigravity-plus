@@ -15,6 +15,9 @@ import subprocess
 import sys
 from collections import Counter
 
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "hooks")))
+import compat  # noqa: E402
+
 IGNORE_DIRS = {
     ".git", "node_modules", ".venv", "venv", "env", "__pycache__", "dist", "build", "out", "target",
     ".next", ".nuxt", ".turbo", ".cache", "coverage", ".idea", ".vscode", "vendor", "Pods", ".gradle",
@@ -52,7 +55,8 @@ LOCKFILES = {"pnpm-lock.yaml": "pnpm", "yarn.lock": "yarn", "package-lock.json":
 
 def sh(cmd: list, cwd: str) -> str:
     try:
-        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15).stdout.strip()
+        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=15, **compat.no_window()).stdout.strip()
     except Exception:
         return ""
 

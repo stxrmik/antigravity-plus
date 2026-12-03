@@ -72,12 +72,19 @@ When Claude Code is on the computer (a `~/.claude` folder), the installer also a
 
 ### Modules
 
-On the first install in a terminal the installer (`install.py` + `installer_ui.py`) opens an interactive screen with
-color, borders, an **Environment** block (whether Antigravity Desktop and its version, Antigravity CLI and its version,
+On the first install in a terminal the installer (`install.py` + `installer_ui.py`) opens an interactive screen with a
+smooth gradient (truecolor in Terminal.app on macOS 26 and the Windows console), borders, an **Environment** block
+(whether Antigravity Desktop and its version, Antigravity CLI and its version,
 and Claude Code were found), a module selection menu navigated with arrow keys and Space with a description pane (what
 the module gives, how much of the agent's context it takes and what this computer lacks for it), and a summary box. If the interactive UI fails, it falls back to line-by-line mode automatically; in an agent's terminal
 (`TERM=dumb`, CI, etc.) it always runs line-by-line without a menu. Language is picked in order: `--lang` → saved
 choice → OS UI language (macOS, Windows) → environment locale → English (Russian → Russian, everything else → English).
+
+In interactive mode (and after `--update`), the installer checks the Chrome extension for the `browser` module itself:
+if not connected, it asks, opens `chrome://extensions`, copies the folder path to the clipboard, and waits for a
+connection (Enter to skip); if an older version is connected, it asks you to press Reload. When Antigravity CLI is
+installed, it also asks whether to allow plugin tools in Antigravity CLI background tasks (default: yes) and separately
+the browser (default: no).
 What you don't choose isn't installed: its commands, subagents, rules and side panel never reach Antigravity or its
 context, and the hook features of that module stay silent. The choice is saved, and updates ask nothing.
 
@@ -224,7 +231,9 @@ they install the saved choice.
   shows each model's speed in your recent conversations.
 - The Antigravity agent works in the same folder, its conversation shows up in Antigravity ("Claude Code: …"), and
   Claude Code does its own part meanwhile. At the end Claude Code gets a short report: the agent's words, the files it
-  changed (+/− lines), its commands with exit codes, and the cost — model calls, tokens, share of the weekly limit.
+  changed (+/− lines), an honest summary of its commands with exit codes (`rg` → "no matches"), and the cost — model calls,
+  tokens, share of the weekly limit. The report isn't lost if the agent writes something after it (`result --all|--turn N|--out FILE`).
+  On Windows, subprocesses no longer open console windows.
 - **They talk while they work.** When a wrong guess would cost a redo, the Antigravity agent asks Claude Code
   (`ask`); what Claude Code should know — the tests were red before it started, the task touches a file outside its
   scope — it tells (`tell`). Claude Code hears it at once, not at the end: with the Monitor tool (`delegate.py watch`)
@@ -439,15 +448,19 @@ they install the saved choice.
 - **Guard in CLI:** stops (even in Bypass Mode) `agy --dangerously-skip-permissions`, `--mode auto|accept-edits`,
   `--sandbox=false`, installing or removing plugins and MCP servers via `agy`, `agy update`, remote control and
   microphone access, and launching `agy -p` with Bypass enabled.
-- **`/doctor`:** includes an "Antigravity CLI" section (version, whether `agy plugin list` sees the plugin, and what
-  isn't available in CLI); a CLI-only machine is not treated as an error.
-- **Claude Code → Antigravity through the CLI.** `delegate.py run --via auto|desktop|cli` (or `AGP_DELEGATE_VIA`):
+- **`/doctor`:** includes an "Antigravity CLI" section (version, whether `agy plugin list` sees the plugin, a CLI MCP
+  status line, and what isn't available in CLI); a CLI-only machine is not treated as an error.
+- **CLI MCP permissions:** `/settings cli-mcp status|allow|deny tools|browser|all` shows and configures access for
+  plugin tools (and separately the browser) in headless Antigravity CLI tasks.
+- **Claude Code → Antigravity through the CLI.** `--via auto|desktop|cli` works across all subcommands (`AGP_DELEGATE_VIA`
+  or `delegate.py settings --via`, while `settings --no-launch` stops commands from starting Desktop):
   `auto` takes Desktop when it runs, else `agy` when it's installed. Each turn is a background `agy -p`, the next one
   goes on in the same conversation; `wait`, `watch`, `result`, `diff`, `send`, `reply`, `next`, `cancel`, the queue and
-  resumes after errors work the same. The bridge never turns the agent's permission prompts off. Actions the guard
+  resumes after errors work the same. In a CLI task report, "Files it changed" are separated from other folder changes
+  (`diff --all-changes`, `diff <id> <dir>`). The bridge never turns the agent's permission prompts off. Actions the guard
   denied (in headless an «ask» is a denial) show in the report with exit code 2, so such a run never passes for a clean
-  success. Without Desktop there are no quotas: `budget` and `models` say so. The reverse bridge (`/claude`) works from
-  the CLI too.
+  success. A Desktop quota snapshot is visible in the CLI too; without Desktop there are no quotas, and `budget` and
+  `models` say so. The reverse bridge (`/claude`) works from the CLI too.
 
 ### 📡 Data comes from Antigravity itself
 - The list of models, their names and effort levels, "New" / "Leaving …" tags, the default model, each model's context
@@ -797,9 +810,11 @@ trees (`[r12]`), click, type, press keys, take screenshots (`shots/`), and inspe
   `~/.gemini/antigravity-plus/browser/extension` (Windows: `%USERPROFILE%\.gemini\antigravity-plus\browser\extension`;
   `browser.py extension` prints it). Plugin updates refresh it in place so Chrome never loses the extension — just press
   **Reload**. On another device — after `browser.py lan on`, open `http://<HUB_IP>:8765/`, download `extension.zip`, and
-  load unpacked.
-- **Pairing:** `browser.py pair` prints a one-time 6-digit code (10 min); `browser.py lan on|off` toggles `0.0.0.0`
-  listening (user-only; `guard.py` always asks before enabling LAN mode).
+  load unpacked (the update banner on a LAN device links to `extension.zip` too). When no browser is connected, the
+  agent and `/doctor` suggest the next step (install the extension, open Chrome, or `pair` for LAN).
+- **Pairing and JavaScript:** `browser.py pair` prints a one-time 6-digit code (10 min); `browser.py lan on|off` toggles `0.0.0.0`
+  listening (user-only; `guard.py` always asks before enabling LAN mode). JavaScript in pages is configurable: off,
+  selected sites only, or everywhere.
 - **`localhost` on remote devices:** `open` for a `remote` browser rewrites `localhost:PORT` to the hub's LAN IP; if the
   dev server binds `127.0.0.1` only, the hub refuses and suggests `0.0.0.0` (or `--force`).
 - **Side-panel chat:** the extension's icon opens a chat with Antigravity agents (Desktop or CLI) right on the page:
@@ -878,8 +893,9 @@ trees (`[r12]`), click, type, press keys, take screenshots (`shots/`), and inspe
   `git status`.
 - The rest: `budget` (both sides' limits, whether the week lasts until the reset, what each tier takes now, how much
   to hand over), `estimate` (what a task costs, from your past tasks), `models` (every model: quota left, price,
-  measured speed), `wait`, `watch [--follow]`, `reply`, `result`, `diff`, `send` (a follow-up in the same
-  conversation), `next` / `series` (series), `cancel`, `list`, `settings` (`--max-parallel`, `--retries`), `wake`.
+  measured speed), `wait`, `watch [--follow]`, `reply`, `result [--all|--turn N|--out FILE]`, `diff [--all-changes] [<id> <dir>]`,
+  `send` (a follow-up in the same conversation), `next` / `series` (series), `cancel`, `list [--owner NAME]`, `settings`
+  (`--max-parallel`, `--retries`, `--via`, `--no-launch`, `--no-claude`, plus `run --no-claude`), `wake`.
   Tasks and their talk are recorded in `~/.gemini/antigravity-plus/delegate/`.
 - An error Antigravity ended a turn with (`EXECUTOR_TERMINATION_REASON_ERROR`; an `ERROR_MESSAGE` step in the
   conversation) is answered by whoever looks at the task first: `wait`, `watch`, `result` or the background
@@ -954,7 +970,7 @@ Tell the agent in your own words or use `/settings`. Everything is on by default
 ## Development
 
 ```bash
-python3 tests/run_tests.py                                # offline tests: hooks, guard, installer
+python3 tests/run_tests.py [-j N]                         # offline tests (run in parallel, ~2–3 min): hooks, guard, installer
 python3 tests/replay.py --limit 25                        # read-only hook replay across real transcripts
 python3 tests/live_smoke.py --only lsp_refs               # scripted live smoke test via agentapi on a cheap model
 python3 tests/live_cli.py                                 # live probe of Antigravity CLI (agy)

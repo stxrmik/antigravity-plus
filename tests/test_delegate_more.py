@@ -479,6 +479,41 @@ check("next: a piece longer than a reply goes out whole", code == 0 and len(send
 code, out = run("next", "port-7", "y" * 25000, "--no-wait")
 check("next: a piece longer than a brief is refused at once — nothing sent", code == 1 and "nothing was sent" in out
       and len(sends(SR2)) == before_sends + 1, out)
+# lone '-' reads stdin in next / send / reply (both bare and after flags), and --via warns on mismatch
+code, out = run("next", "port-7", "--no-wait", "-", stdin="Piece from stdin after flag\n")
+check("next NAME --no-wait - reads stdin", code == 0 and len(sends(SR2)) == before_sends + 2
+      and "Piece from stdin after flag" in sends(SR2)[-1]["argv"][3], out)
+code, out = run("next", "port-7", "-", "--no-wait", stdin="Piece from bare dash\n")
+check("next NAME - --no-wait reads stdin", code == 0 and len(sends(SR2)) == before_sends + 3
+      and "Piece from bare dash" in sends(SR2)[-1]["argv"][3], out)
+code, out = run("next", "port-7", "--via", "cli", "--no-wait", "Piece with mismatched via")
+check("next --via cli on Desktop series: record wins with warning",
+      code == 0 and "ignoring --via cli" in out and len(sends(SR2)) == before_sends + 4, out)
+code, out = run("series", "port-7", "--via", "cli")
+check("series --via cli on Desktop series: record wins with warning",
+      code == 0 and "ignoring --via cli" in out and "Series «port-7»" in out, out)
+code, out = run("send", SR2[:8], "--no-wait", "-", stdin="Follow-up from stdin\n")
+check("send ID --no-wait - reads stdin", code == 0 and len(sends(SR2)) == before_sends + 5
+      and "Follow-up from stdin" in sends(SR2)[-1]["argv"][3], out)
+w1_before = len(sends(W1))
+code, out = run("reply", W1[:8], "--via", "desktop", "-", stdin="Reply from stdin\n")
+check("reply ID --via desktop - reads stdin silently",
+      code == 0 and "ignoring --via" not in out and len(sends(W1)) == w1_before + 1
+      and "Reply from stdin" in sends(W1)[-1]["argv"][3], out)
+# Piece 2 (Desktop): --all, --turn, --out, Turn X of Y
+code, out = run("result", SR1[:8], "--all")
+check("result --all (Desktop) shows all agent messages of the turn in order",
+      code == 0 and "Turn 1 of 1" in out and "Waiting for `pytest -q`" in out and "the lexer reads" in out, out)
+code, out = run("result", SR1[:8], "--turn", "1")
+check("result --turn 1 (Desktop) shows turn 1", code == 0 and "Turn 1 of 1" in out and "the lexer reads" in out, out)
+code, out = run("result", SR1[:8], "--turn", "5")
+check("result --turn 5 out of range (Desktop) fails clearly",
+      code == 1 and "turn 5 doesn't exist" in out, out)
+desk_out = os.path.join(SP, "desktop-report.txt")
+code, out = run("result", SR1[:8], "--out", desk_out)
+check("result --out FILE (Desktop) writes full report and prints path + preview",
+      code == 0 and desk_out in out and os.path.isfile(desk_out)
+      and "the lexer reads" in open(desk_out, encoding="utf-8").read(), out)
 bad_tpl = os.path.join(ws, "legacy.md")
 open(bad_tpl, "wb").write("Шаблон отчёта".encode("cp1251"))
 code, out = run("run", "--model", "fast", "--no-wait", "--template", bad_tpl, "Job.")

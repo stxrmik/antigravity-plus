@@ -460,6 +460,80 @@ def main() -> int:
             sys.stdout.write(chunk)
         sys.stdout.flush()
 
+    if "SCENARIO_CMD_EDIT" in prompt:
+        gen_path = os.path.abspath(os.path.join(cwd, "generated.txt"))
+        with open(gen_path, "w", encoding="utf-8") as f:
+            f.write("from command\n")
+        emit({
+            "event": "step_update",
+            "step_update": {
+                "conversation_id": cid,
+                "step_index": next_step(),
+                "state": "DONE",
+                "step_type": "tool",
+                "tool_name": "run_command",
+                "tool_info": {
+                    "name": "run_command",
+                    "parameters": {"CommandLine": "python3 gen.py > generated.txt"},
+                    "output": "Command exited with code 0.\n",
+                },
+            },
+        })
+        resp = "✅ Generated file via command."
+        emit({
+            "event": "step_update",
+            "step_update": {
+                "conversation_id": cid,
+                "step_index": next_step(),
+                "state": "DONE",
+                "step_type": "agent_response",
+                "text_delta": resp,
+                "duration_seconds": 0.1,
+                "usage": step_usage,
+            },
+        })
+        save_state(state_dir, cid, step, turns)
+        emit({
+            "event": "result",
+            "result": {
+                "conversation_id": cid,
+                "status": "SUCCESS",
+                "response": resp,
+                "duration_seconds": round(time.monotonic() - t0, 2),
+                "num_turns": turns,
+                "usage": step_usage,
+            },
+        })
+        return 0
+
+    if "SCENARIO_READONLY" in prompt:
+        resp = "✅ Read-only review complete: no files modified."
+        emit({
+            "event": "step_update",
+            "step_update": {
+                "conversation_id": cid,
+                "step_index": next_step(),
+                "state": "DONE",
+                "step_type": "agent_response",
+                "text_delta": resp,
+                "duration_seconds": 0.1,
+                "usage": step_usage,
+            },
+        })
+        save_state(state_dir, cid, step, turns)
+        emit({
+            "event": "result",
+            "result": {
+                "conversation_id": cid,
+                "status": "SUCCESS",
+                "response": resp,
+                "duration_seconds": round(time.monotonic() - t0, 2),
+                "num_turns": turns,
+                "usage": step_usage,
+            },
+        })
+        return 0
+
     # Default success scenario
     file_match = re.search(r"SCENARIO_FILE=([^\s\"']+)", prompt)
     rel_file = file_match.group(1) if file_match else "hello.txt"
@@ -467,6 +541,27 @@ def main() -> int:
     os.makedirs(os.path.dirname(target_path), exist_ok=True)
     with open(target_path, "w", encoding="utf-8") as f:
         f.write("OK")
+    out_match = re.search(r"SCENARIO_OUTSIDE=([^\s\"']+)", prompt)
+    if out_match:
+        out_path = os.path.abspath(out_match.group(1))
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        with open(out_path, "w", encoding="utf-8") as f:
+            f.write("outside\n")
+        emit({
+            "event": "step_update",
+            "step_update": {
+                "conversation_id": cid,
+                "step_index": next_step(),
+                "state": "DONE",
+                "step_type": "tool",
+                "tool_name": "write_file",
+                "tool_info": {
+                    "name": "write_file",
+                    "parameters": {"Path": out_path},
+                    "output": "Wrote 8 bytes",
+                },
+            },
+        })
 
     emit({
         "event": "step_update",

@@ -3,6 +3,7 @@
 
 import {
   applyTheme,
+  bindUpdateBannerActions,
   demoThemeOverride,
   formatClearedSummary,
   formatDuration,
@@ -11,6 +12,7 @@ import {
   isDemoMode,
   localizeStaticDom,
   msg,
+  renderUpdateBanner,
 } from "./i18n.js";
 import { renderMarkdown } from "./md.js";
 import { siteKey } from "./site.js";
@@ -461,7 +463,7 @@ function renderHeaderAndBanner() {
   );
 
   $("connBanner").classList.toggle("hidden", anyConnected);
-  $("updateBanner").classList.toggle("hidden", !extState.updateAvailable);
+  renderUpdateBanner(extState);
   $("menuReconnect").classList.toggle("hidden", anyConnected || hubs.length === 0);
   $("menuDisconnect").classList.toggle("hidden", !anyConnected);
   const clearBtn = $("menuClearSite");
@@ -1439,11 +1441,7 @@ $("bannerPairBtn").addEventListener("click", () => {
   if (!demo) sendBg({ type: "openOptions", section: "connections" }).catch(() => {});
 });
 
-$("reloadExtBtn").addEventListener("click", () => {
-  if (!demo && typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.reload === "function") {
-    chrome.runtime.reload();
-  }
-});
+bindUpdateBannerActions(demo);
 
 $("attachShotBtn").addEventListener("click", () => {
   attachScreenshot = true;

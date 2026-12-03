@@ -153,7 +153,7 @@ def git(args: List[str], cwd: str, timeout: float = 30) -> Tuple[int, str]:
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", LC_ALL="C")
     try:
         r = subprocess.run(["git", "-C", cwd] + args, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=timeout, env=env, stdin=subprocess.DEVNULL)
+                           errors="replace", timeout=timeout, env=env, stdin=subprocess.DEVNULL, **compat.no_window())
         return r.returncode, (r.stdout if r.returncode == 0 else (r.stderr or r.stdout)).strip()
     except (OSError, subprocess.TimeoutExpired) as e:
         return 1, str(e)
@@ -550,7 +550,7 @@ def install_release(source: Optional[str] = None) -> dict:
         snapshot(PREVIOUS)
     r = subprocess.run([sys.executable, os.path.join(folder, "install.py")], cwd=folder, capture_output=True,
                        text=True, encoding="utf-8", errors="replace", timeout=900, stdin=subprocess.DEVNULL,
-                       env=dict(os.environ, AGP_UPDATE_CHECK="off", PYTHONUTF8="1"))
+                       env=dict(os.environ, AGP_UPDATE_CHECK="off", PYTHONUTF8="1"), **compat.no_window())
     out = (r.stdout or "") + (r.stderr or "")
     if r.returncode != 0:
         tail = "\n".join(out.strip().splitlines()[-12:])

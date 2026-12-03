@@ -3,6 +3,7 @@
 
 import {
   applyTheme,
+  bindUpdateBannerActions,
   demoThemeOverride,
   formatBytes,
   formatClearedSummary,
@@ -12,7 +13,9 @@ import {
   isDemoMode,
   localizeStaticDom,
   msg,
+  renderUpdateBanner,
 } from "./i18n.js";
+import { normalizeJsMode, normalizeSiteEntry } from "./js_policy.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -23,6 +26,8 @@ const DEMO_STATE = {
   tabAccess: "agent",
   allowChatTab: true,
   allowedTabs: [101, 102],
+  jsMode: "off",
+  jsSites: ["localhost:3000"],
   allowJs: false,
   openMode: "tab",
   approvedSites: ["localhost:3000", "staging.example.com"],
@@ -602,6 +607,57 @@ function renderTabAccessPicker(tabAccess) {
   }
 }
 
+function renderJsModePicker(jsMode) {
+  const mode = normalizeJsMode(jsMode);
+  for (const btn of document.querySelectorAll(".js-mode-seg")) {
+    const active = btn.getAttribute("data-js-mode") === mode;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  }
+  const panel = $("jsSitesPanel");
+  if (panel) {
+    panel.classList.toggle("hidden", mode !== "sites");
+  }
+}
+
+function renderJsSites(sites) {
+  const list = $("jsSitesList");
+  const empty = $("jsSitesEmpty");
+  if (!list || !empty) return;
+  list.textContent = "";
+
+  if (!Array.isArray(sites) || sites.length === 0) {
+    empty.classList.remove("hidden");
+    return;
+  }
+  empty.classList.add("hidden");
+
+  for (const site of sites) {
+    const chip = document.createElement("span");
+    chip.className = "site-chip";
+    const label = document.createElement("span");
+    label.textContent = site;
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "site-remove";
+    rm.title = msg("removeButton");
+    rm.textContent = "×";
+    rm.addEventListener("click", async () => {
+      const next = (currentState.jsSites || []).filter((s) => s !== site);
+      if (demo) {
+        currentState.jsSites = next;
+        render(currentState);
+        return;
+      }
+      const res = await sendBg({ type: "updateSettings", jsSites: next });
+      if (res && res.state) render(res.state);
+    });
+    chip.appendChild(label);
+    chip.appendChild(rm);
+    list.appendChild(chip);
+  }
+}
+
 function renderOpenModePicker(openMode) {
   const mode = openMode === "window" ? "window" : "tab";
   for (const btn of document.querySelectorAll(".open-mode-seg")) {
@@ -789,18 +845,19 @@ function renderHubSites(hubs) {
 function render(st) {
   currentState = st;
   renderSidebarStatus(st);
-  $("updateBanner").classList.toggle("hidden", !(st && st.updateAvailable));
+  renderUpdateBanner(st);
   renderHubs(st.hubs || []);
   renderHubSites(st.hubs || []);
   renderApprovedSites(st.approvedSites || []);
   renderActions(st.actions || []);
   renderThemePicker(st.theme || "system");
   renderTabAccessPicker(st.tabAccess || "agent");
+  renderJsModePicker(normalizeJsMode(st.jsMode, st.allowJs));
+  renderJsSites(st.jsSites || []);
   renderOpenModePicker(st.openMode || "tab");
 
   $("toggleAllowed").checked = Boolean(st.allowed);
   $("toggleAllowChatTab").checked = st.allowChatTab !== undefined ? Boolean(st.allowChatTab) : true;
-  $("toggleAllowJs").checked = Boolean(st.allowJs);
   $("toggleNotifications").checked = Boolean(st.notifications);
 
   if (document.activeElement !== $("browserNameInput")) {
@@ -847,12 +904,8 @@ $("confirmModal").addEventListener("click", (e) => {
   }
 });
 
-// Reload extension when an update is ready
-$("reloadExtBtn").addEventListener("click", () => {
-  if (!demo && typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.reload === "function") {
-    chrome.runtime.reload();
-  }
-});
+// Reload or download extension when an update is ready
+bindUpdateBannerActions(demo);
 
 // Find local hubs
 $("findHubsBtn").addEventListener("click", async () => {
@@ -954,9 +1007,35 @@ $("closeTabPickerBtn").addEventListener("click", () => {
   $("tabPicker").classList.add("hidden");
 });
 
-$("toggleAllowJs").addEventListener("change", async (e) => {
-  if (demo) { currentState.allowJs = e.target.checked; return; }
-  const res = await sendBg({ type: "updateSettings", allowJs: e.target.checked });
+for (const btn of document.querySelectorAll(".js-mode-seg")) {
+  btn.addEventListener("click", async () => {
+    const val = normalizeJsMode(btn.getAttribute("data-js-mode"));
+    if (demo) {
+      currentState.jsMode = val;
+      currentState.allowJs = val === "everywhere";
+      renderJsModePicker(val);
+      return;
+    }
+    const res = await sendBg({ type: "updateSettings", jsMode: val });
+    if (res && res.state) render(res.state);
+  });
+}
+
+$("jsSiteForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const raw = $("jsSiteInput").value.trim();
+  if (!raw) return;
+  const norm = normalizeSiteEntry(raw);
+  $("jsSiteInput").value = "";
+  if (!norm) return;
+  const current = Array.isArray(currentState.jsSites) ? currentState.jsSites : [];
+  const next = current.includes(norm) ? current : [...current, norm];
+  if (demo) {
+    currentState.jsSites = next;
+    render(currentState);
+    return;
+  }
+  const res = await sendBg({ type: "updateSettings", jsSites: next });
   if (res && res.state) render(res.state);
 });
 

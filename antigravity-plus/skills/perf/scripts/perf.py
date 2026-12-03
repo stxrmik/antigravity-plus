@@ -27,6 +27,9 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "hooks")))
+import compat  # noqa: E402
+
 try:
     import resource
 except ImportError:  # Windows
@@ -96,6 +99,7 @@ def _run_once_wait4(cmd: str, cwd: str, timeout: float) -> Dict[str, Any]:
             stdout=out_f,
             stderr=err_f,
             start_new_session=True,
+            **compat.no_window(),
         )
 
         def _kill_group() -> None:
@@ -151,6 +155,7 @@ def _kill_tree(proc: "subprocess.Popen[bytes]") -> None:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=15,
+                **compat.no_window(),
             )
         except (OSError, subprocess.SubprocessError):
             pass
@@ -178,6 +183,7 @@ def _run_once_subprocess(cmd: str, cwd: str, timeout: float) -> Dict[str, Any]:
             stdout=out_f,
             stderr=err_f,
             start_new_session=not WINDOWS,
+            **compat.no_window(),
         )
         timed_out = False
         try:
@@ -484,6 +490,7 @@ def _git_run(args: Sequence[str], cwd: str, timeout: float = 30.0) -> Tuple[int,
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
+            **compat.no_window(),
         )
         return r.returncode, r.stdout, r.stderr
     except subprocess.TimeoutExpired:

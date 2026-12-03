@@ -29,6 +29,7 @@ from typing import List, Optional, Tuple
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..", "..", "hooks")))
 import checks  # noqa: E402  (secret patterns shared with the guard and the edit checks)
+import compat  # noqa: E402
 
 HOME = os.path.realpath(os.path.expanduser("~"))
 WINDOWS = os.name == "nt"
@@ -95,7 +96,8 @@ SAMPLE = {"*.py[cod]": "x.pyc"}  # rules whose test path can't be made by replac
 
 def git(args: List[str], cwd: str, timeout: int = 300) -> Tuple[int, str]:
     try:
-        r = subprocess.run(["git"] + args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        r = subprocess.run(["git"] + args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, **compat.no_window())
     except (OSError, subprocess.TimeoutExpired) as e:
         return 1, str(e)
     return r.returncode, (r.stdout if r.returncode == 0 else r.stderr or r.stdout).strip()

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import atexit
 import codecs
+import functools
 import math
 import os
 import re
@@ -65,12 +66,43 @@ def agent_terminal(env: Dict[str, str]) -> str:
     return ""
 
 
-def color_depth(env: Dict[str, str]) -> Optional[str]:
-    """None under NO_COLOR (https://no-color.org: set and not empty), else the best the terminal says it has."""
+# Terminals that draw 24-bit colour but may not say so in COLORTERM (TERM_PROGRAM)
+TRUECOLOR_APPS = ("iTerm.app", "WezTerm", "vscode", "ghostty", "WarpTerminal", "Hyper", "Tabby", "rio")
+
+
+def macos_major() -> int:
+    """macOS's major version (26 = Tahoe), 0 elsewhere."""
+    if sys.platform != "darwin":
+        return 0
+    import platform
+    try:
+        return int((platform.mac_ver()[0] or "0").split(".")[0])
+    except ValueError:
+        return 0
+
+
+def windows_build() -> int:
+    """Windows' build number (10.0.<build>), 0 elsewhere."""
+    try:
+        return int(sys.getwindowsversion().build)  # type: ignore[attr-defined]
+    except (AttributeError, ValueError):
+        return 0
+
+
+def color_depth(env: Dict[str, str], mac: Optional[int] = None, win_vt_build: int = 0) -> Optional[str]:
+    """None under NO_COLOR (https://no-color.org: set and not empty), else the best the terminal says it has. Two
+    terminals draw 24-bit colour without saying so: Apple's Terminal since macOS 26, and a Windows console in VT mode
+    since Windows 10 build 14931 (`win_vt_build`: the build, given only once VT mode is on; Windows Terminal says so
+    itself with WT_SESSION). Inside tmux or screen only what COLORTERM/TERM say counts."""
     if env.get("NO_COLOR", ""):
         return None
     term = env.get("TERM", "").lower()
     if env.get("COLORTERM", "").lower() in ("truecolor", "24bit") or env.get("WT_SESSION") or term.endswith("-direct"):
+        return "truecolor"
+    app = env.get("TERM_PROGRAM", "")
+    if app in TRUECOLOR_APPS or (app == "Apple_Terminal" and (macos_major() if mac is None else mac) >= 26):
+        return "truecolor"
+    if win_vt_build >= 14931 and not term:
         return "truecolor"
     if "256" in term:
         return "256"
@@ -110,7 +142,7 @@ def isatty(stream) -> bool:
 
 def detect(env: Optional[Dict[str, str]] = None, stdin_tty: Optional[bool] = None, stdout_tty: Optional[bool] = None,
            plain: bool = False, encoding: Optional[str] = None, windows: Optional[bool] = None,
-           vt: Optional[Callable[[], bool]] = None) -> Caps:
+           vt: Optional[Callable[[], bool]] = None, win_build: Optional[int] = None) -> Caps:
     """Pick the output mode. AGP_INSTALL_UI=plain|rich forces one (rich still asks only when both ends are TTYs)."""
     env = dict(os.environ) if env is None else env
     stdin_tty = isatty(sys.stdin) if stdin_tty is None else stdin_tty
@@ -132,7 +164,9 @@ def detect(env: Optional[Dict[str, str]] = None, stdin_tty: Optional[bool] = Non
     if not uni:
         return Caps("plain", None, False, False, f"the console encoding ({encoding}) has no Unicode")
     interactive = bool(stdin_tty and stdout_tty)
-    return Caps("rich", color_depth(env), interactive, True, "" if interactive else "stdin is not a terminal")
+    build = (windows_build() if win_build is None else win_build) if windows else 0  # VT mode is on by here
+    return Caps("rich", color_depth(env, win_vt_build=build), interactive, True,
+                "" if interactive else "stdin is not a terminal")
 
 
 def term_size() -> Tuple[int, int]:
@@ -281,13 +315,24 @@ def _dist(a: RGB, b: RGB) -> int:
     return sum((x - y) ** 2 for x, y in zip(a, b))
 
 
+_PALETTE_256: List[Tuple[int, Tuple[float, float, float]]] = []
+
+
+@functools.lru_cache(maxsize=4096)
 def rgb_to_256(rgb: RGB) -> int:
-    idx = [min(range(6), key=lambda i: abs(CUBE[i] - c)) for c in rgb]
-    cube = 16 + 36 * idx[0] + 6 * idx[1] + idx[2]
-    cube_rgb = (CUBE[idx[0]], CUBE[idx[1]], CUBE[idx[2]])
-    gray_i = max(0, min(23, int(round((sum(rgb) / 3 - 8) / 10))))
-    gray = 8 + 10 * gray_i
-    return cube if _dist(rgb, cube_rgb) <= _dist(rgb, (gray, gray, gray)) else 232 + gray_i
+    """The xterm colour (cube 16–231, grays 232–255) nearest to `rgb` as the eye sees it (OKLab distance), so a
+    gradient's steps come out even instead of long runs of one colour and then a jump."""
+    if not _PALETTE_256:
+        for n in range(16, 256):
+            if n < 232:
+                k = n - 16
+                c = (CUBE[k // 36], CUBE[(k // 6) % 6], CUBE[k % 6])
+            else:
+                g = 8 + 10 * (n - 232)
+                c = (g, g, g)
+            _PALETTE_256.append((n, to_oklab(c)))
+    lab = to_oklab(rgb)
+    return min(_PALETTE_256, key=lambda p: sum((a - b) ** 2 for a, b in zip(lab, p[1])))[0]
 
 
 def rgb_to_16(rgb: RGB) -> int:
@@ -312,12 +357,55 @@ def mix(a: RGB, b: RGB, t: float) -> RGB:
             int(round(a[2] + (b[2] - a[2]) * t)))
 
 
+def _to_linear(c: int) -> float:
+    v = c / 255.0
+    return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+
+
+def _from_linear(x: float) -> int:
+    x = min(max(x, 0.0), 1.0)
+    return int(round(255 * (12.92 * x if x <= 0.0031308 else 1.055 * x ** (1 / 2.4) - 0.055)))
+
+
+def _cbrt(x: float) -> float:
+    return math.copysign(abs(x) ** (1 / 3), x)
+
+
+def to_oklab(rgb: RGB) -> Tuple[float, float, float]:
+    """sRGB → OKLab (https://bottosson.github.io/posts/oklab/): equal steps there look equal to the eye."""
+    r, g, b = (_to_linear(c) for c in rgb)
+    l_ = _cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    m_ = _cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    s_ = _cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    return (0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
+            1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
+            0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_)
+
+
+def from_oklab(lab: Tuple[float, float, float]) -> RGB:
+    L, A, B = lab
+    l_, m_, s_ = L + 0.3963377774 * A + 0.2158037573 * B, L - 0.1055613458 * A - 0.0638541728 * B, \
+        L - 0.0894841775 * A - 1.2914855480 * B
+    l, m, s = l_ ** 3, m_ ** 3, s_ ** 3
+    return (_from_linear(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+            _from_linear(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+            _from_linear(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s))
+
+
 def gradient_at(stops: Sequence[RGB], t: float) -> RGB:
+    """The colour at `t` (0…1) on a smooth curve through the stops: a Catmull–Rom spline in OKLab, so the hue turns
+    without a kink at a middle stop and no stretch looks darker or muddier than its neighbours."""
     if len(stops) == 1:
         return stops[0]
-    t = min(max(t, 0.0), 1.0) * (len(stops) - 1)
-    i = min(int(t), len(stops) - 2)
-    return mix(stops[i], stops[i + 1], t - i)
+    pts = [to_oklab(c) for c in stops]
+    t = min(max(t, 0.0), 1.0) * (len(pts) - 1)
+    i = min(int(t), len(pts) - 2)
+    u = t - i
+    p0, p1, p2 = pts[max(i - 1, 0)], pts[i], pts[i + 1]
+    p3 = pts[min(i + 2, len(pts) - 1)]
+    return from_oklab(tuple(  # type: ignore[arg-type]
+        0.5 * (2 * b + (c - a) * u + (2 * a - 5 * b + 4 * c - d) * u * u + (3 * b - a - 3 * c + d) * u ** 3)
+        for a, b, c, d in zip(p0, p1, p2, p3)))
 
 
 class Style:
@@ -346,13 +434,32 @@ class Style:
         if self.off or self.depth is None:
             return self.paint(text, bold=bold)
         span = max((span or width(text)) - 1, 1)
-        out, col = [], 0
+        cells, col = [], 0
         for c in clusters(text):
+            cells.append((c, col))
+            col += cluster_width(c)
+        where = [float(at) for _c, at in cells]
+        if self.depth != "truecolor":
+            # A few hundred colours or fewer turn a smooth ramp into steps: give each glyph (a run of non-space cells)
+            # the colour of its middle, so a step falls between letters instead of cutting one in two.
+            i = 0
+            while i < len(cells):
+                if not cells[i][0].strip():
+                    i += 1
+                    continue
+                j = i
+                while j + 1 < len(cells) and cells[j + 1][0].strip():
+                    j += 1
+                mid = (cells[i][1] + cells[j][1] + cluster_width(cells[j][0]) - 1) / 2
+                for k in range(i, j + 1):
+                    where[k] = mid
+                i = j + 1
+        out = []
+        for (c, _at), at in zip(cells, where):
             if c.strip():
-                out.append(fg(gradient_at(stops, col / span), self.depth) + ("\x1b[1m" if bold else "") + c)
+                out.append(fg(gradient_at(stops, at / span), self.depth) + ("\x1b[1m" if bold else "") + c)
             else:
                 out.append("\x1b[0m" + c)
-            col += cluster_width(c)
         return "".join(out) + "\x1b[0m"
 
 

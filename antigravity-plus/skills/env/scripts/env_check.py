@@ -600,6 +600,7 @@ def _probe_docker_info(target_label: str, timeout: float = DOCKER_INFO_TIMEOUT) 
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
+            **compat.no_window(),
         )
     except subprocess.TimeoutExpired:
         return {
@@ -724,6 +725,7 @@ def _list_containers(target_kind: str, target: str) -> Tuple[List[Dict[str, Any]
                 errors="replace",
                 timeout=DOCKER_PS_TIMEOUT,
                 env=env,
+                **compat.no_window(),
             )
         except subprocess.TimeoutExpired:
             return [], "docker ps timed out after 4s"
@@ -865,6 +867,7 @@ def _lookup_port_processes(ports: List[int]) -> Dict[int, Tuple[Optional[int], O
                 encoding="utf-8",
                 errors="replace",
                 timeout=2.0,
+                **compat.no_window(),
             )
             if r.returncode == 0:
                 for line in r.stdout.splitlines():
@@ -900,6 +903,7 @@ def _lookup_port_processes(ports: List[int]) -> Dict[int, Tuple[Optional[int], O
                 encoding="utf-8",
                 errors="replace",
                 timeout=2.0,
+                **compat.no_window(),
             )
             cur_pid: Optional[int] = None
             cur_cmd: Optional[str] = None
@@ -930,6 +934,7 @@ def _lookup_port_processes(ports: List[int]) -> Dict[int, Tuple[Optional[int], O
                     encoding="utf-8",
                     errors="replace",
                     timeout=2.0,
+                    **compat.no_window(),
                 )
                 for line in r.stdout.splitlines():
                     pm = re.search(r":(\d+)\s", line)

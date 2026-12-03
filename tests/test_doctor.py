@@ -64,8 +64,24 @@ joined = "\n".join(lines)
 check("Fake agy -> version shown", "1.5.16" in joined and "✅" in lines[0], lines)
 check("CLI settings.json -> readable, secret value not printed",
       "читается" in joined and "apiKey" in joined and secret_val not in joined and "dark" not in joined, lines)
+check("CLI MCP permissions line shown when agy installed (0 allowed, browser no)",
+      any("MCP-инструменты в CLI-заданиях: разрешено 0 из " in ln and "браузер — нет" in ln for ln in lines), lines)
 check("CLI info line about missing panel and automations",
       "Расход токенов" in joined and "/schedule-task" in joined, lines)
+
+# CLI MCP permissions allowed -> tools N из N, browser да/нет
+sys.path.insert(0, os.path.join(PLUGIN, "skills", "settings", "scripts"))
+import cli_mcp as _cli_mcp  # noqa: E402
+_cli_mcp.apply_rules(allow_tools=True, allow_browser=False, plugin_dir=PLUGIN)
+lines_mcp_tools = doctor.cli_status()
+check("CLI MCP permissions -> tools allowed, browser no",
+      any("MCP-инструменты в CLI-заданиях: разрешено " in ln and "браузер — нет" in ln and ln.startswith("✅")
+          for ln in lines_mcp_tools), lines_mcp_tools)
+_cli_mcp.apply_rules(allow_browser=True, plugin_dir=PLUGIN)
+lines_mcp_all = doctor.cli_status()
+check("CLI MCP permissions -> tools + browser allowed",
+      any("MCP-инструменты в CLI-заданиях: разрешено " in ln and "браузер — да" in ln and ln.startswith("✅")
+          for ln in lines_mcp_all), lines_mcp_all)
 
 # Invalid JSON settings.json
 with open(os.path.join(cli_dir, "settings.json"), "w", encoding="utf-8") as f:
@@ -150,6 +166,54 @@ r_fresh = subprocess.run(
 check("Fresh snapshot matching Desktop -> ✅",
       r_fresh.returncode == 0 and "✅" in r_fresh.stdout and "только что" in r_fresh.stdout,
       (r_fresh.returncode, r_fresh.stdout, r_fresh.stderr))
+
+# 6. browser_status() hints: no local paired / local paired offline / LAN
+sys.path.insert(0, os.path.join(PLUGIN, "skills", "browser", "scripts"))
+import browser as bmod  # noqa: E402
+
+saved_live = bmod.hub_status_live
+saved_cfg = bmod.hub_settings
+saved_lan_ips = bmod.lan_ipv4_addresses
+saved_paired_json = bmod.PAIRED_JSON
+test_paired_path = os.path.join(SP, "doctor_paired.json")
+bmod.PAIRED_JSON = test_paired_path
+try:
+    bmod.hub_settings = lambda: {"port": 8765, "lan": False}
+    bmod.lan_ipv4_addresses = lambda: ["192.0.2.10"]
+
+    # 6a. No paired browsers, hub stopped -> Load unpacked from permanent folder + LAN pair hint
+    if os.path.exists(test_paired_path):
+        os.remove(test_paired_path)
+    bmod.hub_status_live = lambda timeout=1.0: None
+    bs_empty = "\n".join(doctor.browser_status())
+    check("browser_status with 0 paired instructs Load unpacked from permanent folder",
+          "chrome://extensions" in bs_empty and "Загрузить распакованное расширение" in bs_empty
+          and bmod.PERM_EXT_DIR in bs_empty and "browser.py pair" in bs_empty,
+          bs_empty)
+
+    # 6b. Local browser paired, hub running with 0 connected -> open Chrome (~30 s)
+    with open(test_paired_path, "w", encoding="utf-8") as f:
+        json.dump({"hub_id": "h1", "next_id": 2, "browsers": [
+            {"id": "b1", "name": "Chrome", "last_ip": "127.0.0.1"},
+        ]}, f)
+    bmod.hub_status_live = lambda timeout=1.0: {"pid": 1234, "bind": "127.0.0.1", "port": 8765, "lan": False, "connected": 0, "paired": 1}
+    bs_local_off = "\n".join(doctor.browser_status())
+    check("browser_status with local paired offline asks to open Chrome (~30 s)",
+          "откройте Chrome" in bs_local_off and "~30 с" in bs_local_off
+          and "Загрузить распакованное расширение" not in bs_local_off,
+          bs_local_off)
+
+    # 6c. LAN enabled, 0 connected -> shows browser.py pair and hub LAN address
+    bmod.hub_status_live = lambda timeout=1.0: {"pid": 1234, "bind": "0.0.0.0", "port": 8765, "lan": True, "connected": 0, "paired": 1}
+    bs_lan = "\n".join(doctor.browser_status())
+    check("browser_status with LAN on shows browser.py pair and hub address",
+          "browser.py pair" in bs_lan and "192.0.2.10:8765" in bs_lan,
+          bs_lan)
+finally:
+    bmod.hub_status_live = saved_live
+    bmod.hub_settings = saved_cfg
+    bmod.lan_ipv4_addresses = saved_lan_ips
+    bmod.PAIRED_JSON = saved_paired_json
 
 doctor.discover_ls = real_discover
 os.environ["PATH"] = SAVED_PATH

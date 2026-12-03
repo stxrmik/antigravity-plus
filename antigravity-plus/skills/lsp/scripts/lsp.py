@@ -315,7 +315,7 @@ def dev_tools() -> bool:
     stubs that open an install dialog instead of running."""
     if not _DEV_TOOLS:
         try:
-            ok = subprocess.run(["xcode-select", "-p"], capture_output=True, timeout=5).returncode == 0
+            ok = subprocess.run(["xcode-select", "-p"], capture_output=True, timeout=5, **HIDE).returncode == 0
         except (OSError, subprocess.SubprocessError):
             ok = False
         _DEV_TOOLS.append(ok)
@@ -2562,7 +2562,8 @@ def memory_of(pid: Optional[int]) -> str:
     if not pid or WINDOWS:
         return ""
     try:
-        r = subprocess.run(["ps", "-axo", "pid=,pgid=,rss="], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
+        r = subprocess.run(["ps", "-axo", "pid=,pgid=,rss="], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=5, **HIDE)
     except (OSError, subprocess.SubprocessError):
         return ""
     kb = 0

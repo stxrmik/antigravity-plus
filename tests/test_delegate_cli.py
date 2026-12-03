@@ -402,7 +402,15 @@ got = delegate.assemble_report(delegate.turn_messages([pstep("old turn's report"
                                                        pstep(REPORT)], 0))
 check("report: a single report as before; what came before the last message to the agent stays out", got == REPORT, got)
 got = delegate.assemble_report(delegate.turn_messages([user, pstep(REPORT), pstep(NOTE)], 0))
-check("report: a later message with no hook between is the report (as before)", got == NOTE, got)
+check("report: a short note after a ✅ report (even without a hook) goes under «Then it added:»",
+      got.startswith(REPORT) and "Then it added:" in got and got.endswith(NOTE), got)
+long_no_verdict = "Detailed analysis of the issue:\n- Finding 1\n- Finding 2\n- Finding 3\n- Finding 4"
+got = delegate.assemble_report(delegate.turn_messages([user, pstep("Looking…"), pstep(long_no_verdict),
+                                                       pstep("Checked.")], 0))
+check("report: without ✅/⚠️/⛔, picks the last long message and puts trailing note under «Then it added:»",
+      got.startswith(long_no_verdict) and "Then it added: Checked." in got, got)
+got = delegate.assemble_report(delegate.turn_messages([user, pstep("Working…"), pstep("All set.")], 0))
+check("report: when all messages are short without verdict, picks the last one", got == "All set.", got)
 ev = lambda k, **b: json.dumps({"event": k, k: b})
 fake_task = {"id": "rep-cli-0000", "turns": [{"n": 0, "at": 0}], "turn": 0}
 os.makedirs(delegate.agy_cli.folder(fake_task), exist_ok=True)
@@ -417,5 +425,342 @@ open(delegate.agy_cli.turn_path(fake_task, 0, "exit"), "w").write('{"code": 0, "
 got = delegate.agy_cli.report_text(fake_task)
 check("report (CLI events): the full report with the note after the Stop check, not the note alone",
       got.startswith(REPORT) and got.endswith(delegate.CLARIFIED + NOTE), got)
+
+# ── 21. --via accepted by all subcommands, record wins on mismatch with a warning ──
+rc_wc, out_wc, _, _ = run_del(["wait", "--via", "cli", tid1, "--timeout", "5"])
+check("wait --via cli <cli-id> succeeds silently", rc_wc == 0 and "ignoring --via" not in out_wc, out_wc)
+rc_wd, out_wd, _, _ = run_del(["wait", "--via", "desktop", tid1, "--timeout", "5"])
+check("wait --via desktop <cli-id>: record wins with one-line warning",
+      rc_wd == 0 and "ignoring --via desktop" in out_wd and "✅" in out_wd, out_wd)
+rc_rc, out_rc, _, _ = run_del(["result", "--via", "desktop", tid1])
+check("result --via desktop <cli-id>: record wins with warning",
+      rc_rc == 0 and "ignoring --via desktop" in out_rc and "✅" in out_rc, out_rc)
+rc_dc, out_dc, _, _ = run_del(["diff", "--via", "desktop", tid1, "--stat"])
+check("diff --via desktop <cli-id>: record wins with warning",
+      rc_dc == 0 and "ignoring --via desktop" in out_dc and "A hello.txt" in out_dc, out_dc)
+rc_cc, out_cc, _, _ = run_del(["cancel", "--via", "desktop", tid1])
+check("cancel --via desktop <cli-id>: record wins with warning",
+      rc_cc == 0 and "ignoring --via desktop" in out_cc, out_cc)
+rc_lc, out_lc, _, _ = run_del(["list", "--via", "cli", "--limit", "50"])
+check("list --via cli succeeds", rc_lc == 0 and tid1[:8] in out_lc, out_lc)
+rc_wac, out_wac, _, _ = run_del(["watch", "--via", "cli", tid1, "--timeout", "3"])
+check("watch --via cli <cli-id> succeeds", rc_wac == 0, out_wac)
+rc_wkc, out_wkc, _, _ = run_del(["wake", "--via", "cli"])
+check("wake --via cli says CLI needs no wake", rc_wkc == 0 and "needs no wake" in out_wkc, out_wkc)
+
+# ── 22. settings --via and settings --no-launch ──
+clean_env = base_env()
+clean_env.pop("AGP_DELEGATE_NO_LAUNCH", None)
+rc_s0, out_s0, _, _ = run_del(["settings"], env=clean_env)
+check("settings without flags shows via and no-launch defaults",
+      rc_s0 == 0 and "via auto:" in out_s0 and "no-launch off:" in out_s0, out_s0)
+rc_s1, out_s1, _, _ = run_del(["settings", "--via", "desktop", "--no-launch", "on"], env=clean_env)
+check("settings --via desktop --no-launch on saves and prints both",
+      rc_s1 == 0 and "Saved." in out_s1 and "via desktop:" in out_s1 and "no-launch on:" in out_s1, out_s1)
+# choose_via() reads saved settings after flag and AGP_DELEGATE_VIA
+old_agy_env = os.environ.get("AGP_AGY")
+old_via_env = os.environ.get("AGP_DELEGATE_VIA")
+os.environ["AGP_AGY"] = FAKE_AGY
+os.environ.pop("AGP_DELEGATE_VIA", None)
+try:
+    check("choose_via() uses saved settings --via desktop", delegate.choose_via() == "desktop", delegate.choose_via())
+    os.environ["AGP_DELEGATE_VIA"] = "cli"
+    check("AGP_DELEGATE_VIA overrides saved settings --via", delegate.choose_via() == "cli", delegate.choose_via())
+    check("explicit --via arg overrides AGP_DELEGATE_VIA", delegate.choose_via("desktop") == "desktop")
+finally:
+    if old_agy_env is None:
+        os.environ.pop("AGP_AGY", None)
+    else:
+        os.environ["AGP_AGY"] = old_agy_env
+    if old_via_env is None:
+        os.environ.pop("AGP_DELEGATE_VIA", None)
+    else:
+        os.environ["AGP_DELEGATE_VIA"] = old_via_env
+
+rc_wk_off, out_wk_off, _, _ = run_del(["wake", "--timeout", "3"], env=clean_env)
+check("wake with settings --no-launch on refuses without launching Desktop",
+      rc_wk_off == 1 and "disabled by settings" in out_wk_off, out_wk_off)
+rc_run_off, out_run_off, _, _ = run_del(["run", "--via", "desktop", "--cwd", ws1, "Should not launch"], env=clean_env)
+check("run --via desktop with settings --no-launch on refuses without launching",
+      rc_run_off == 1 and "disabled by settings" in out_run_off, out_run_off)
+# old Desktop task record also refuses to launch Desktop when no-launch is on
+old_desk_id = "11112222-3333-4444-5555-666677778888"
+with open(os.path.join(TASKS, old_desk_id + ".json"), "w", encoding="utf-8") as f:
+    json.dump({"id": old_desk_id, "via": "desktop", "state": "running", "cwd": ws1, "started": time.time(),
+               "model": "fast", "label": "Gemini 4 Hydrogen (Low)", "title": "Old desktop"}, f)
+rc_old_off, out_old_off, _, _ = run_del(["result", old_desk_id], env=clean_env)
+check("old Desktop task with settings --no-launch on refuses without launching",
+      rc_old_off == 1 and "disabled by settings" in out_old_off, out_old_off)
+rc_s2, out_s2, _, _ = run_del(["settings", "--via", "auto", "--no-launch", "off"], env=clean_env)
+check("settings --via auto --no-launch off restores defaults",
+      rc_s2 == 0 and "via auto:" in out_s2 and "no-launch off:" in out_s2, out_s2)
+
+# ── 23. enqueue() keeps owner at root; watch --owner and list --owner see queued tasks ──
+q_alpha = delegate.enqueue({"brief": "Alpha queued job", "model": "fast", "cwd": ws1, "owner": "alpha",
+                            "via": "cli", "max_parallel": 1, "claude_session": "sess-owner-q"})
+q_beta = delegate.enqueue({"brief": "Beta queued job", "model": "fast", "cwd": ws1, "owner": "beta",
+                           "via": "cli", "max_parallel": 1, "claude_session": "sess-owner-q"})
+check("enqueue() stores owner at root of queued record",
+      load_record(q_alpha["id"]).get("owner") == "alpha", load_record(q_alpha["id"]))
+old_sess = os.environ.get("CLAUDE_CODE_SESSION_ID")
+os.environ["CLAUDE_CODE_SESSION_ID"] = "sess-owner-q"
+try:
+    w_alpha = [t["id"] for t in delegate.watched([], "alpha")]
+    check("watched(..., 'alpha') includes alpha's queued task and not beta's",
+          q_alpha["id"] in w_alpha and q_beta["id"] not in w_alpha, w_alpha)
+finally:
+    if old_sess is None:
+        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+    else:
+        os.environ["CLAUDE_CODE_SESSION_ID"] = old_sess
+
+rc_la, out_la, _, _ = run_del(["list", "--owner", "alpha"])
+check("list --owner alpha shows alpha's queued task only",
+      rc_la == 0 and q_alpha["id"] in out_la and q_beta["id"] not in out_la and tid1[:8] not in out_la, out_la)
+rc_ln, out_ln, _, _ = run_del(["list", "--owner", "nobody"])
+check("list --owner nobody says no tasks for that owner",
+      rc_ln == 0 and "No delegated tasks for owner nobody" in out_ln, out_ln)
+
+# ── 24. Piece 2: report assembly (CLI), --all, --turn N, --out FILE, line-boundary truncation ──
+mt_id = "24242424-aaaa-4bbb-8ccc-242424242424"
+long_body = "\n\n".join(f"Section {i}:\n" + "\n".join(f"item {i}.{j} value" for j in range(1, 6)) for i in range(1, 45))
+turn2_report = "✅ Turn 2 finished cleanly.\n\n" + long_body
+mt_task = {"id": mt_id, "via": "cli", "state": "done", "cwd": ws1, "started": time.time() - 30,
+           "model": "fast", "label": "Gemini 4 Hydrogen (Low)", "title": "Multi-turn report test",
+           "turn": delegate.agy_cli.BASE, "turns": [{"n": 0, "at": time.time() - 30, "kind": "brief"},
+                                                    {"n": 1, "at": time.time() - 10, "kind": "follow-up"}]}
+os.makedirs(delegate.agy_cli.folder(mt_task), exist_ok=True)
+with open(os.path.join(TASKS, mt_id + ".json"), "w", encoding="utf-8") as f:
+    json.dump(mt_task, f)
+with open(delegate.agy_cli.turn_path(mt_task, 0, "ndjson"), "w", encoding="utf-8") as f:
+    f.write("\n".join([ev("init"), ev("step_update", step_index=0, state="DONE", step_type="user_input"),
+                       ev("step_update", step_index=1, state="DONE", step_type="agent_response",
+                          text_delta="✅ Turn 1 done."),
+                       ev("result", status="SUCCESS", response="✅ Turn 1 done.")]) + "\n")
+open(delegate.agy_cli.turn_path(mt_task, 0, "exit"), "w", encoding="utf-8").write('{"code": 0, "reason": ""}')
+with open(delegate.agy_cli.turn_path(mt_task, 1, "ndjson"), "w", encoding="utf-8") as f:
+    f.write("\n".join([ev("init"), ev("step_update", step_index=0, state="DONE", step_type="user_input"),
+                       ev("step_update", step_index=1, state="DONE", step_type="agent_response",
+                          text_delta="Checking files…"),
+                       ev("step_update", step_index=2, state="DONE", step_type="agent_response",
+                          text_delta=turn2_report),
+                       ev("step_update", step_index=3, state="DONE", step_type="agent_response",
+                          text_delta="Short follow-up note."),
+                       ev("result", status="SUCCESS", response="Short follow-up note.")]) + "\n")
+open(delegate.agy_cli.turn_path(mt_task, 1, "exit"), "w", encoding="utf-8").write('{"code": 0, "reason": ""}')
+
+rc_mt, out_mt, _, _ = run_del(["result", mt_id])
+check("result shows total turns (Turn 2 of 2) and truncates on line boundary with remaining lines",
+      rc_mt == 0 and "Turn 2 of 2" in out_mt and "✅ Turn 2 finished cleanly." in out_mt
+      and re.search(r"… \d+ more lines? — delegate\.py result 24242424 --full", out_mt) is not None, out_mt)
+# Verify truncation did not cut mid-line
+cut_line = [ln for ln in out_mt.splitlines() if ln.startswith("… ") and "--full" in ln]
+cut_idx = out_mt.splitlines().index(cut_line[0]) if cut_line else -1
+prev_line = out_mt.splitlines()[cut_idx - 1] if cut_idx > 0 else ""
+check("truncation cuts on a complete line (not mid-line)",
+      bool(prev_line) and (prev_line.endswith("value") or prev_line.endswith(":")), prev_line)
+
+rc_mt_full, out_mt_full, _, _ = run_del(["result", mt_id, "--full"])
+check("result --full keeps full ✅ report AND appends trailing note under «Then it added:»",
+      rc_mt_full == 0 and "Section 44:" in out_mt_full and "Then it added: Short follow-up note." in out_mt_full,
+      out_mt_full[-500:])
+
+rc_mt_all, out_mt_all, _, _ = run_del(["result", mt_id, "--all"])
+check("result --all shows all agent messages of the turn in order",
+      rc_mt_all == 0 and "Checking files…" in out_mt_all and "✅ Turn 2 finished cleanly." in out_mt_all
+      and "Short follow-up note." in out_mt_all
+      and out_mt_all.index("Checking files…") < out_mt_all.index("✅ Turn 2 finished cleanly.")
+      < out_mt_all.index("Short follow-up note."), out_mt_all[:600])
+
+rc_mt_t1, out_mt_t1, _, _ = run_del(["result", mt_id, "--turn", "1"])
+check("result --turn 1 shows turn 1 report and Turn 1 of 2",
+      rc_mt_t1 == 0 and "Turn 1 of 2" in out_mt_t1 and "✅ Turn 1 done." in out_mt_t1
+      and "Turn 2 finished" not in out_mt_t1, out_mt_t1)
+
+rc_mt_t9, out_mt_t9, _, _ = run_del(["result", mt_id, "--turn", "9"])
+check("result --turn 9 out of range fails clearly",
+      rc_mt_t9 == 1 and "turn 9 doesn't exist" in out_mt_t9 and "2 turns" in out_mt_t9, out_mt_t9)
+
+out_file = os.path.join(SP, "reports", "mt_report.txt")
+rc_mt_out, out_mt_out, _, _ = run_del(["result", mt_id, "--out", out_file])
+saved_txt = open(out_file, encoding="utf-8").read() if os.path.isfile(out_file) else ""
+check("result --out FILE writes full report to file and prints path + first lines",
+      rc_mt_out == 0 and out_file in out_mt_out and "more lines in" in out_mt_out
+      and len(out_mt_out) < 1200 and "Section 44:" in saved_txt
+      and "Then it added: Short follow-up note." in saved_txt, f"stdout:\n{out_mt_out}\nsaved len={len(saved_txt)}")
+
+# truncate_report unit check: prefers section boundary (\n\n) over mid-section line
+sec_text = "Section 1\n" + "a" * 70 + "\n\nSection 2\n" + "b" * 20 + "\n" + "c" * 20
+trunc = delegate.truncate_report(sec_text, "abcd1234", limit=100)
+check("truncate_report prefers section boundary and counts remaining lines accurately",
+      trunc.startswith("Section 1\n" + "a" * 70 + "\n… 3 more lines — delegate.py result abcd1234 --full"), trunc)
+
+# ── 25. Piece 3: agent-touched files vs folder changes, --all-changes, directory diff, outside cwd ──
+# 25a. Read-only CLI task with a concurrent unrelated edit in the folder
+ws25a = make_git_repo("repo25a")
+rc_ro, out_ro, _, _ = run_del(["run", "--via", "cli", "--model", "fast", "--no-wait",
+                               "--cwd", ws25a, "SCENARIO_READONLY SCENARIO_SLEEP=1"])
+tid_ro = extract_id(out_ro)
+with open(os.path.join(ws25a, "parallel_edit.py"), "w", encoding="utf-8") as f:
+    f.write("other_agent = True\n")
+rc_ro_w, out_ro_w, _, _ = run_del(["wait", tid_ro, "--timeout", "20"])
+check("read-only CLI task reports «It changed no files.» and lists folder edit separately",
+      rc_ro_w == 0 and "It changed no files." in out_ro_w
+      and "Also changed in the folder meanwhile, not by it: 1 file (parallel_edit.py)" in out_ro_w, out_ro_w)
+rc_ro_d, out_ro_d, _, _ = run_del(["diff", tid_ro, "--stat"])
+check("diff on read-only CLI task excludes unrelated file and hints --all-changes",
+      rc_ro_d == 0 and "No file changes by this task's tools" in out_ro_d and "--all-changes" in out_ro_d, out_ro_d)
+rc_ro_da, out_ro_da, _, _ = run_del(["diff", tid_ro, "--all-changes", "--stat"])
+check("diff --all-changes includes the unrelated folder change",
+      rc_ro_da == 0 and "A parallel_edit.py" in out_ro_da, out_ro_da)
+
+# 25b. CLI task that writes sub/agent_file.py + file outside cwd, while stranger.txt also appears in folder
+ws25b = make_git_repo("repo25b")
+outside_file = os.path.realpath(os.path.join(SP, "outside_notes.txt"))
+rc_25b, out_25b, _, _ = run_del(["run", "--via", "cli", "--model", "fast", "--no-wait", "--cwd", ws25b,
+                                 f"SCENARIO_FILE=sub/agent_file.py SCENARIO_OUTSIDE={outside_file} SCENARIO_SLEEP=1"])
+tid_25b = extract_id(out_25b)
+with open(os.path.join(ws25b, "stranger.txt"), "w", encoding="utf-8") as f:
+    f.write("not touched by agent\n")
+rc_25b_w, out_25b_w, _, _ = run_del(["wait", tid_25b, "--timeout", "20"])
+check("CLI report separates agent's file, outside-folder file, and unrelated folder change",
+      rc_25b_w == 0 and "Files it changed (+added −removed lines):" in out_25b_w
+      and "A sub/agent_file.py" in out_25b_w
+      and f"Outside the folder: {outside_file}" in out_25b_w
+      and "Also changed in the folder while it worked — by its commands or by other programs: 1 file (stranger.txt)" in out_25b_w, out_25b_w)
+rc_d_own, out_d_own, _, _ = run_del(["diff", tid_25b, "--stat"])
+check("diff by default shows only agent's file (not stranger.txt)",
+      rc_d_own == 0 and "A sub/agent_file.py" in out_d_own and "stranger.txt" not in out_d_own, out_d_own)
+rc_d_all, out_d_all, _, _ = run_del(["diff", tid_25b, "--all-changes", "--stat"])
+check("diff --all-changes shows both agent's file and stranger.txt",
+      rc_d_all == 0 and "A sub/agent_file.py" in out_d_all and "A stranger.txt" in out_d_all, out_d_all)
+rc_d_dir1, out_d_dir1, _, _ = run_del(["diff", tid_25b, "sub", "--stat"])
+rc_d_dir2, out_d_dir2, _, _ = run_del(["diff", tid_25b, "sub/", "--stat"])
+rc_d_miss, out_d_miss, _, _ = run_del(["diff", tid_25b, "su", "--stat"])
+check("diff <id> <dir> matches directory prefix with and without trailing '/' (and not partial name)",
+      rc_d_dir1 == 0 and "A sub/agent_file.py" in out_d_dir1
+      and rc_d_dir2 == 0 and "A sub/agent_file.py" in out_d_dir2
+      and rc_d_miss == 0 and "No file changes" in out_d_miss, f"{out_d_dir1}\n---\n{out_d_dir2}\n---\n{out_d_miss}")
+
+# 25c. Amendment to Piece 3: agent modifies a file via run_command (no write_file)
+ws25c = make_git_repo("repo25c")
+rc_25c, out_25c, _, _ = run_del(["run", "--via", "cli", "--model", "fast", "--cwd", ws25c, "SCENARIO_CMD_EDIT"])
+check("CLI task editing a file via run_command says «by its commands or by other programs»",
+      rc_25c == 0 and "It changed no files." in out_25c
+      and "Also changed in the folder while it worked — by its commands or by other programs: 1 file (generated.txt)" in out_25c,
+      out_25c)
+
+# ── 26. Piece 4: --no-claude, Desktop quota snapshot in CLI, summed cost & time across turns ──
+# 26a. --no-claude on run and settings
+rc_nc_dry, out_nc_dry, _, _ = run_del(["run", "--via", "cli", "--model", "fast", "--no-claude", "--dry-run", "--cwd", ws1, "Check"])
+check("run --no-claude --dry-run notes Claude excluded",
+      rc_nc_dry == 0 and "Claude excluded (--no-claude)" in out_nc_dry, out_nc_dry)
+rc_nc_exp, out_nc_exp, _, _ = run_del(["run", "--via", "cli", "--model", "claude", "--no-claude", "--dry-run", "--cwd", ws1, "Check"])
+check("run --no-claude --model claude still works with a warning",
+      rc_nc_exp == 0 and "⚠ --no-claude is on" in out_nc_exp, out_nc_exp)
+rc_nc_id, out_nc_id, _, _ = run_del(["run", "--via", "cli", "--model", "claude-sonnet-5-5-low", "--no-claude", "--dry-run", "--cwd", ws1, "Check"])
+check("run --no-claude --model claude-… still works with a warning",
+      rc_nc_id == 0 and "⚠ --no-claude is on" in out_nc_id and "Claude Sonnet" in out_nc_id, out_nc_id)
+# When Gemini quota is exhausted: without --no-claude falls back to Claude; with --no-claude fails clearly
+ms_test = [
+    {"id": "gemini-4-hydrogen-low", "label": "Gemini 4 Hydrogen (Low)", "left": 0.0, "reset": "", "enum": "", "tag": "", "note": ""},
+    {"id": "claude-sonnet-5-5-low", "label": "Claude Sonnet 5.5 (Low)", "left": 0.8, "reset": "", "enum": "", "tag": "", "note": ""},
+]
+picked_fb, _, _ = delegate.pick("fast", ms_test, "", [], no_claude=False)
+check("without --no-claude, exhausted Gemini falls back to Claude", picked_fb["id"] == "claude-sonnet-5-5-low", picked_fb)
+nc_failed = ""
+try:
+    delegate.pick("fast", ms_test, "", [], no_claude=True)
+except delegate.Failure as e:
+    nc_failed = str(e)
+check("with --no-claude, exhausted Gemini fails with explanation instead of falling back to Claude",
+      "no non-Claude model" in nc_failed and "Claude models were skipped" in nc_failed, nc_failed)
+rc_ncs1, out_ncs1, _, _ = run_del(["settings", "--no-claude", "on"])
+check("settings --no-claude on saves and displays", rc_ncs1 == 0 and "no-claude on:" in out_ncs1, out_ncs1)
+rc_ncs0, out_ncs0, _, _ = run_del(["settings", "--no-claude", "off"])
+check("settings --no-claude off restores", rc_ncs0 == 0 and "no-claude off:" in out_ncs0, out_ncs0)
+
+# 26b. Desktop quota snapshot in CLI mode: absent, fresh, stale
+snap_path = delegate.QUOTA_SNAPSHOT
+if os.path.exists(snap_path):
+    os.remove(snap_path)
+rc_b0, out_b0, _, _ = run_del(["budget", "--via", "cli"])
+check("CLI budget without snapshot shows standard CLI_QUOTA message",
+      rc_b0 == 0 and "shows its quotas only to its own status line" in out_b0, out_b0)
+sample_groups = [{"name": "Gemini", "models": ["gemini 4 hydrogen", "gemini 4 neon"],
+                  "buckets": {"weekly": {"left": 0.82, "reset": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3 * 86400)), "disabled": False}}}]
+with open(snap_path, "w", encoding="utf-8") as f:
+    json.dump({"at": time.time() - 7200, "groups": sample_groups}, f)
+rc_b1, out_b1, _, _ = run_del(["budget", "--via", "cli"])
+rc_m1, out_m1, _, _ = run_del(["models", "--via", "cli"])
+check("CLI budget/models with fresh Desktop snapshot shows quota and age (not stale)",
+      rc_b1 == 0 and "Quota as of" in out_b1 and "from Antigravity Desktop" in out_b1
+      and "— stale" not in out_b1 and "Antigravity «Gemini»" in out_b1
+      and rc_m1 == 0 and "Quota as of" in out_m1 and "— stale" not in out_m1, f"{out_b1}\n---\n{out_m1}")
+with open(snap_path, "w", encoding="utf-8") as f:
+    json.dump({"at": time.time() - 30 * 3600, "groups": sample_groups}, f)
+rc_b2, out_b2, _, _ = run_del(["budget", "--via", "cli"])
+check("CLI budget with stale (>24h) Desktop snapshot marks it stale",
+      rc_b2 == 0 and "Quota as of" in out_b2 and "— stale" in out_b2, out_b2)
+os.remove(snap_path)
+
+# 26c. Total cost & time summed across all turns in result (CLI)
+sum_id = "26262626-aaaa-4bbb-8ccc-262626262626"
+sum_task = {"id": sum_id, "via": "cli", "state": "done", "cwd": ws1, "started": time.time() - 60,
+            "model": "gemini-4-hydrogen-low", "label": "Gemini 4 Hydrogen (Low)", "title": "Multi-turn cost sum",
+            "turn": delegate.agy_cli.BASE, "turns": [{"n": 0, "at": time.time() - 60, "kind": "brief"},
+                                                     {"n": 1, "at": time.time() - 30, "kind": "follow-up"}]}
+os.makedirs(delegate.agy_cli.folder(sum_task), exist_ok=True)
+with open(os.path.join(TASKS, sum_id + ".json"), "w", encoding="utf-8") as f:
+    json.dump(sum_task, f)
+u1 = {"input_tokens": 20000, "output_tokens": 1000, "cache_read_tokens": 5000}
+u2 = {"input_tokens": 30000, "output_tokens": 2000, "cache_read_tokens": 15000}
+with open(delegate.agy_cli.turn_path(sum_task, 0, "ndjson"), "w", encoding="utf-8") as f:
+    f.write("\n".join([ev("init"), ev("step_update", step_index=1, state="DONE", step_type="agent_response",
+                          text_delta="✅ Turn 1 done.", usage=u1),
+                       ev("result", status="SUCCESS", response="✅ Turn 1 done.", duration_seconds=12.0, usage=u1)]) + "\n")
+open(delegate.agy_cli.turn_path(sum_task, 0, "exit"), "w", encoding="utf-8").write('{"code": 0, "reason": ""}')
+with open(delegate.agy_cli.turn_path(sum_task, 1, "ndjson"), "w", encoding="utf-8") as f:
+    f.write("\n".join([ev("init"), ev("step_update", step_index=1, state="DONE", step_type="agent_response",
+                          text_delta="✅ Turn 2 done.", usage=u2),
+                       ev("result", status="SUCCESS", response="✅ Turn 2 done.", duration_seconds=25.0, usage=u2)]) + "\n")
+open(delegate.agy_cli.turn_path(sum_task, 1, "exit"), "w", encoding="utf-8").write('{"code": 0, "reason": ""}')
+rc_sum, out_sum, _, _ = run_del(["result", sum_id])
+check("result sums calls, tokens, cost and time across all turns (12s+25s=37s, 2 calls)",
+      rc_sum == 0 and "in 37 s" in out_sum and "2 model calls" in out_sum
+      and "(total across 2 turns)" in out_sum, out_sum)
+
+# ── 27. Piece 5: honest command outcomes (noisy exit-0, rg/grep exit-1) and brief rules ──
+xcode_noisy = "Command output:\nFoo.swift:12: warning: unused var\nerror: transient warning exit code 0\n** BUILD SUCCEEDED **\n"
+out_xc = delegate.outcome(xcode_noisy, 0, "xcodebuild build")
+check("outcome(code=0) prefers ** BUILD SUCCEEDED ** over noisy error line",
+      out_xc == "** BUILD SUCCEEDED **", out_xc)
+gradle_noisy = "Command output:\nerror: noisy log line\nBUILD SUCCESSFUL in 4s\n"
+out_gr = delegate.outcome(gradle_noisy, 0, "./gradlew test")
+check("outcome(code=0) prefers BUILD SUCCESSFUL over noisy error line",
+      out_gr == "BUILD SUCCESSFUL in 4s", out_gr)
+pytest_noisy = "Command output:\nERROR: expected error in test_bad_input\n14 passed in 0.4s\n"
+out_pt = delegate.outcome(pytest_noisy, 0, "pytest -q")
+check("outcome(code=0) prefers N passed over noisy ERROR line",
+      "14 passed" in out_pt and "ERROR:" not in out_pt, out_pt)
+out_rg = delegate.outcome("Command exited with code 1.\n\nCommand output:\n", 1, 'rg -n "browser" src/')
+fmt_rg = delegate.format_command({"line": 'rg -n "browser" src/', "code": 1, "out": out_rg})
+check("rg exit 1 with empty output → «no matches» and neutral mark (not ✗)",
+      out_rg == "no matches" and "· rg -n" in fmt_rg and "✗" not in fmt_rg and "no matches" in fmt_rg, fmt_rg)
+out_rg_real = delegate.outcome("Created At: 2026-12-03T10:00:00Z\nCompleted At: 2026-12-03T10:00:01Z\nCommand exited with code 1.\n\nNo output from the command.\n", 1, 'rg -n "foo|bar" src/')
+check("rg with quoted alternation | and Antigravity «No output from the command.» → «no matches»",
+      out_rg_real == "no matches", out_rg_real)
+out_gg = delegate.outcome("Command output:\n", 1, "git grep missing_sym")
+check("git grep exit 1 with empty output → «no matches»", out_gg == "no matches", out_gg)
+out_rg_err = delegate.outcome("Command output:\nrg: no such file\n", 1, "rg foo missing.py")
+fmt_rg_err = delegate.format_command({"line": "rg foo missing.py", "code": 1, "out": out_rg_err})
+check("rg exit 1 with error output stays ✗", "✗" in fmt_rg_err and "no such file" in fmt_rg_err, fmt_rg_err)
+
+brief_text = delegate.compose("Do work", ws1, ws1)
+check("brief rules mention set -o pipefail", "set -o pipefail" in brief_text, brief_text)
+check("brief rules mention one final report message without follow-ups",
+      "don't add follow-up lines after it" in brief_text, brief_text)
+check("brief rules mention headless CLI denial is final",
+      "In Antigravity CLI (headless), nobody can approve" in brief_text, brief_text)
 
 sys.exit(0 if ok else 1)

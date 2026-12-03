@@ -33,6 +33,9 @@ import sys
 import tempfile
 from typing import Dict, List, Optional, Tuple
 
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "hooks")))
+import compat  # noqa: E402
+
 QUIET_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "PAGER": "cat", "GH_PAGER": "cat", "GH_PROMPT_DISABLED": "1",
              "GH_NO_UPDATE_NOTIFIER": "1", "NO_COLOR": "1", "GIT_EDITOR": "true", "LC_ALL": "C", "LANG": "C"}
 SKIP_DIRS = {"node_modules", "vendor", "build", "dist", "target", "venv", "env", "Pods", "DerivedData", "__pycache__",
@@ -55,7 +58,8 @@ def run(cmd: List[str], cwd: str, timeout: float = 20.0) -> Tuple[int, str, str]
         exe = shutil.which(cmd[0])
         argv = [exe] + cmd[1:] if exe else cmd
         r = subprocess.run(argv, cwd=cwd, env=dict(os.environ, **QUIET_ENV), capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+                           encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL,
+                           **compat.no_window())
         return r.returncode, r.stdout or "", r.stderr or ""
     except subprocess.TimeoutExpired:
         return 124, "", f"timed out after {timeout:.0f} s"

@@ -183,6 +183,9 @@ SEGMENT_RULES: List[Tuple[str, "re.Pattern[str]", str]] = [
     ("agent-tools", re.compile(r"\bsettings\.py\b.*\bmcp\s+add\b"),
      "подключение MCP-сервера: у агента появятся новые инструменты, а программа сервера будет запускаться на вашем "
      "компьютере."),
+    ("agent-settings", re.compile(r"\bsettings\.py\b.*\bcli-mcp\b.*\b(allow|deny)\b|\bcli_mcp\.py\b.*\b(allow|deny)\b"),
+     "изменение разрешений MCP-инструментов в Antigravity CLI (~/.gemini/antigravity-cli/settings.json): "
+     "это решает только пользователь."),
     ("protection-off", re.compile(r"\b(settings|memory)\.py\b.*\b(plugin|config)\b.*\bprotect-secrets\s+off\b"),
      "выключение защиты секретов: агент сможет выводить содержимое .env и ключей в разговор."),
     ("agent-limits", re.compile(r"\b(settings|memory)\.py\b.*\b(plugin|config)\b.*\b(agent-priority|heavy-max|"
@@ -676,8 +679,8 @@ LOCAL_RULES = {"system-files", "protected-file", "sudo", "run-as-admin", "autost
 # The rules on the plugin's own settings scripts read a quoted script path and quoted single words as written:
 # `python3 "<skill_dir>/scripts/settings.py" plugin protect-secrets "off"` is the form SKILL.md suggests, and emptied
 # quotes hid it from them up to 0.28.1. Other quoted text stays data for them too (a commit message about it).
-OWN_SETTINGS_RULES = {"protection-off", "agent-tools", "agent-limits", "browser-lan"}
-OWN_QUOTED = re.compile(r"""(["'])([^"'\n]*?\b(?:settings|memory|browser)\.py|[\w.:-]+)\1""")
+OWN_SETTINGS_RULES = {"protection-off", "agent-tools", "agent-limits", "browser-lan", "agent-settings"}
+OWN_QUOTED = re.compile(r"""(["'])([^"'\n]*?\b(?:settings|memory|browser|cli_mcp)\.py|[\w.:-]+)\1""")
 
 # Programs whose arguments are just text (a commit message or a search pattern can mention `rm -rf /`).
 TEXT_PROGRAMS = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "ack", "git-grep", ":", "true", "test", "["}

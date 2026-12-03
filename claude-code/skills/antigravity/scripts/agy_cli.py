@@ -55,8 +55,9 @@ STEP_USER, STEP_SYSTEM = "user_input", "system_message"  # a hook's injection (t
 STATE_DONE, STATE_ERROR = "DONE", "ERROR"  # a denied tool step ends in ERROR (live)
 TOOL_RUN = "run_command"
 PARAM_COMMAND = ("CommandLine", "command", "commandLine")
-FILE_TOOLS = ("write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content")
-PARAM_FILE = ("Path", "TargetFile", "AbsolutePath", "file_path", "path", "FilePath")  # write_file: Path (live)
+FILE_TOOLS = ("write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content",
+              "delete_file", "remove_file", "notebook_edit")
+PARAM_FILE = ("Path", "TargetFile", "AbsolutePath", "file_path", "path", "FilePath", "notebook_path", "NotebookPath")  # write_file: Path (live)
 STATUS_OK, STATUS_ERROR, STATUS_CANCELED, STATUS_WAITING = "SUCCESS", "ERROR", "CANCELED", "WAITING"
 USAGE_IN, USAGE_OUT, USAGE_CACHED = "input_tokens", "output_tokens", "cache_read_tokens"  # input counts cached too
 DENIED_ACTIONS = "denied_actions"      # result: [{"action": "command", "display_name": "Bash"}] (live, not in the docs)
@@ -117,7 +118,7 @@ def run_text(args: List[str], timeout: float = 30) -> Tuple[int, str, str]:
         raise d.Failure(NOT_INSTALLED)
     try:
         r = subprocess.run(command(path) + list(args), capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+                           errors="replace", timeout=timeout, stdin=subprocess.DEVNULL, **d.compat.no_window())
     except subprocess.TimeoutExpired:
         raise d.Failure(f"`agy {' '.join(args)}` didn't answer within {int(timeout)} s.")
     except OSError as e:
@@ -226,7 +227,7 @@ def git_tree(root: str) -> str:
         env = dict(os.environ, GIT_INDEX_FILE=tmp_index, GIT_OPTIONAL_LOCKS="0")
         for args in (["add", "-A", "--", "."], ["write-tree"]):
             r = subprocess.run(["git"] + args, cwd=root, env=env, capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", timeout=120, stdin=subprocess.DEVNULL)
+                               errors="replace", timeout=120, stdin=subprocess.DEVNULL, **d.compat.no_window())
             if r.returncode != 0:
                 return ""
         tree = (r.stdout or "").strip()
@@ -319,6 +320,47 @@ def changed_files(task: dict) -> Tuple[List[dict], str]:
     return out, "; ".join(x for x in (why, note) if x)
 
 
+def agent_files(task: dict) -> List[str]:
+    """Normalized real paths of files touched by the agent's own write/edit tools across all turns."""
+    cwd = str(task.get("cwd") or task.get("root") or "")
+    out: List[str] = []
+    seen = set()
+    for n in range(len(task.get("turns") or [])):
+        s = parse(task, n, final=not alive(task, n))
+        for raw in s.get("files") or []:
+            p = str(raw or "").strip()
+            if not p:
+                continue
+            if not os.path.isabs(p) and cwd:
+                p = os.path.join(cwd, p)
+            rp = os.path.realpath(p)
+            key = os.path.normcase(rp)
+            if key not in seen:
+                seen.add(key)
+                out.append(rp)
+    return out
+
+
+def agent_ran_commands(task: dict) -> bool:
+    """Whether the agent ran any shell command (run_command) in any turn of this task."""
+    for n in range(len(task.get("turns") or [])):
+        if parse(task, n, final=not alive(task, n)).get("commands"):
+            return True
+    return False
+
+
+def split_changes(task: dict) -> Tuple[List[dict], List[dict], List[str], str]:
+    """Separate folder snapshot changes into (agent's own files, other folder changes, agent files outside cwd, note)."""
+    all_files, note = changed_files(task)
+    touched = agent_files(task)
+    touched_keys = {os.path.normcase(p) for p in touched}
+    root = os.path.realpath(str(task.get("root") or task.get("cwd") or ""))
+    mine = [f for f in all_files if os.path.normcase(f["path"]) in touched_keys]
+    other = [f for f in all_files if os.path.normcase(f["path"]) not in touched_keys]
+    outside = [p for p in touched if root and not d.inside(p, root)]
+    return mine, other, outside, note
+
+
 def overlap(task: dict) -> str:
     """Other tasks that worked in the same folder while this one did: the diff covers their changes too."""
     root = os.path.normcase(os.path.realpath(str(task.get("root") or task.get("cwd") or "")))
@@ -352,7 +394,8 @@ def start(p: dict, model: dict, prompt: str) -> dict:
             "cwd": folder_, "root": root, "started": time.time(), "turn": 0, "state": "running",
             "brief": p["brief"][:400], "quota_before": None, "claude_session": p.get("claude_session") or "",
             "owner": p.get("owner") or "", "heard": 0, "chat": [], "retries_max": int(p.get("retries") or 0),
-            "timeout": float(p.get("timeout") or d.DEFAULT_TIMEOUT), "turns": [], "agy": path}
+            "timeout": float(p.get("timeout") or d.DEFAULT_TIMEOUT), "turns": [], "agy": path,
+            "no_claude": bool(p.get("no_claude"))}
     if p.get("series"):
         task.update(series=p["series"], series_reference=p.get("reference") or "",
                     pieces=[{"n": int(p.get("piece") or 1), "turn": 0, "at": time.time(), "brief": p["brief"][:200]}])
@@ -425,7 +468,7 @@ def run_turn(task_id: str, n: int) -> int:
             kw = dict(cwd=spec.get("cwd") or None, stdout=out, stderr=err,
                       stdin=subprocess.PIPE if spec.get("stdin") is not None else subprocess.DEVNULL)
             if d.compat.WINDOWS:
-                kw["creationflags"] = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+                kw.update(d.compat.no_window(0x00000200))  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
             else:
                 kw["start_new_session"] = True  # its own process group: kill_tree() takes all of it
             try:
@@ -612,9 +655,13 @@ def take_event(s: dict, ev: dict, base: int) -> None:
         elif line:
             m = EXIT_CODE.search(output)
             code = int(m.group(1)) if m else (1 if error else None)
-            s["commands"].append({"line": line, "code": code, "out": d.outcome(output)})
+            out = (re.sub(r"\s+", " ", str(error.get("message") or "")).strip()[:120]
+                   if error and not m and not output.strip()
+                   else d.outcome(output, code, line))
+            s["commands"].append({"line": line, "code": code, "out": out})
             s["commands"] = s["commands"][-40:]
-    elif tool in FILE_TOOLS or tool in ("write_file", "edit_file"):
+    elif (body.get("state") == STATE_DONE and not error and not info.get("error")
+          and (tool in FILE_TOOLS or tool in ("write_file", "edit_file"))):
         p = first_of(params, PARAM_FILE)
         if p and p not in s["files"]:
             s["files"].append(p)
@@ -901,14 +948,20 @@ def deliver(task: dict, message: str, kind: str = "") -> str:
 
 # ─────────────────────────────── the report ───────────────────────────────
 
-def usage(task: dict) -> dict:
-    """Calls and tokens of the turns that belong to the current report (from task['turn'] on), in usage()'s shape."""
+def usage(task: dict, all_turns: bool = False, turn_idx: Optional[int] = None) -> dict:
+    """Calls and tokens of the turns that belong to the current report (from task['turn'] on, all turns when
+    `all_turns=True`, or a single 0-based `turn_idx`), in usage()'s shape."""
     table = d.prices()
-    lo = int(task.get("turn") or 0) // BASE
+    turns = task.get("turns") or []
+    if turn_idx is not None:
+        span_turns = range(turn_idx, min(turn_idx + 1, len(turns))) if 0 <= turn_idx < len(turns) else range(0)
+    else:
+        lo = 0 if all_turns else int(task.get("turn") or 0) // BASE
+        span_turns = range(lo, len(turns))
     tot = {"calls": 0, "input": 0, "cached": 0, "output": 0, "models": [], "by_label": {}, "usd": 0.0, "first": None,
            "context": 0}
     label = task.get("label") or task.get("model") or ""
-    for n in range(lo, len(task.get("turns") or [])):
+    for n in span_turns:
         s = parse(task, n, final=not alive(task, n))
         calls, fresh, cached, out = s["calls"], s["input"], s["cached"], s["output"]
         if not calls and isinstance((s.get("result") or {}).get("usage"), dict):  # no per-step usage: the total
@@ -932,31 +985,67 @@ def usage(task: dict) -> dict:
     return tot
 
 
+def turn_msgs(task: dict, n: int) -> List[Tuple[str, bool]]:
+    """Agent messages of CLI turn `n`, in turn_messages()'s shape."""
+    s = parse(task, n, final=not alive(task, n))
+    msgs: List[Tuple[str, bool]] = []
+    between = False
+    for e in s.get("seq") or []:
+        if e.get("k") == "s":
+            between = bool(msgs)
+        elif str(e.get("text") or "").strip():
+            msgs.append((str(e["text"]).strip(), between))
+            between = False
+    if not msgs:
+        fallback = str((s.get("result") or {}).get("response") or s.get("last_text") or "").strip()
+        if fallback:
+            msgs.append((fallback, False))
+    return msgs
+
+
 def report_text(task: dict) -> str:
     """The report of the newest turn of the current report that has one: its messages after the last message to the
-    agent, put together like Desktop's (delegate.assemble_report(): one copy of a repeated report, a short note
-    after the Stop check as a clarification); else the result's response."""
+    agent, put together like Desktop's (delegate.assemble_report()); else the result's response."""
     final = ""
     for n in range(int(task.get("turn") or 0) // BASE, len(task.get("turns") or [])):
-        s = parse(task, n, final=not alive(task, n))
-        msgs: List[Tuple[str, bool]] = []
-        between = False
-        for e in s.get("seq") or []:
-            if e.get("k") == "s":
-                between = bool(msgs)
-            elif str(e.get("text") or "").strip():
-                msgs.append((str(e["text"]).strip(), between))
-                between = False
+        msgs = turn_msgs(task, n)
         text = d.assemble_report(msgs) if msgs else ""
-        final = text or str((s.get("result") or {}).get("response") or s.get("last_text") or "").strip() or final
+        final = text or final
     return final
 
 
-def render(task: dict, state: str, info: dict, full: bool = False) -> Tuple[str, int, dict]:
+def total_seconds(task: dict, lo: int, hi: int, stop: float) -> float:
+    """Sum of active seconds across turns [lo, hi): prefers result.duration_seconds, falls back to exit.at - turn.at."""
+    turns = task.get("turns") or []
+    total = 0.0
+    for n in range(lo, min(hi, len(turns))):
+        s = parse(task, n, final=not alive(task, n))
+        dur = float((s.get("result") or {}).get("duration_seconds") or 0)
+        if dur > 0:
+            total += dur
+            continue
+        t_start = float(turns[n].get("at") or 0)
+        ex = read_json(turn_path(task, n, "exit")) or {}
+        t_end = float(ex.get("at") or (stop if n == len(turns) - 1 else 0))
+        if t_start and t_end > t_start:
+            total += t_end - t_start
+    return total
+
+
+def render(task: dict, state: str, info: dict, full: bool = False,
+           all_msgs: bool = False, turn_num: Optional[int] = None) -> Tuple[str, int, dict]:
     """The report of a CLI task — delegate.render()'s shape: (text, exit code, what the turn measured)."""
     cid, short = task["id"], task["id"][:8]
     lo = int(task.get("turn") or 0) // BASE
     turns = task.get("turns") or []
+    total_turns = len(turns)
+    if turn_num is not None:
+        if turn_num < 1 or turn_num > total_turns:
+            raise d.Failure(f"turn {turn_num} doesn't exist — this task has {total_turns} "
+                            f"turn{'s' if total_turns != 1 else ''}.")
+        shown_turn = turn_num
+    else:
+        shown_turn = total_turns if total_turns else 1
     failed = info.get("failed") if state == "done" else None
     err = str(info.get("error") or "")
     start = float((turns[lo] if lo < len(turns) else {}).get("at") or task.get("started") or 0)
@@ -964,7 +1053,9 @@ def render(task: dict, state: str, info: dict, full: bool = False) -> Tuple[str,
     if state == "done" and turns:
         ex = read_json(turn_path(task, len(turns) - 1, "exit")) or {}
         stop = float(ex.get("at") or stop)
-    took = f" in {d.span(stop - start)}" if start else ""
+    elapsed = total_seconds(task, 0, len(turns), stop) if (turn_num is None and total_turns > 1) else (
+        total_seconds(task, turn_num - 1, turn_num, stop) if turn_num is not None else max(stop - start, 0.0))
+    took = f" in {d.span(elapsed)}" if (elapsed > 0 or start) else ""
     steps = sum(int(parse(task, n, final=False).get("steps") or 0) for n in range(lo, len(turns)))
     head = {"done": (f"❌ Antigravity CLI task {cid} {failed}{took}" + (f": «{err[:240]}»" if err else ""))
                     if failed else f"✅ Antigravity CLI finished task {cid}{took}",
@@ -986,32 +1077,50 @@ def render(task: dict, state: str, info: dict, full: bool = False) -> Tuple[str,
                       f"it), then wait again → delegate.py wait {short} (in the background)."]
         return "\n".join(lines), 4, {}
     use = usage(task)
+    shown_use = (usage(task, turn_idx=turn_num - 1) if turn_num is not None
+                 else (usage(task, all_turns=True) if total_turns > 1 else use))
     cost = f"Model: {task.get('label') or task.get('model') or '?'} (Antigravity CLI — no quota figures)"
-    if use.get("calls"):
-        cost += (f" · {use['calls']} model calls · {d.kilo(use['input'] + use['cached'])} tokens read"
-                 + (f" ({d.kilo(use['cached'])} from cache)" if use["cached"] else "") + f" · {d.kilo(use['output'])} written")
-        if use.get("usd"):
-            cost += f" · ≈${use['usd']:.2f} at API prices"
+    if shown_use.get("calls"):
+        cost += (f" · {shown_use['calls']} model calls · {d.kilo(shown_use['input'] + shown_use['cached'])} tokens read"
+                 + (f" ({d.kilo(shown_use['cached'])} from cache)" if shown_use["cached"] else "")
+                 + f" · {d.kilo(shown_use['output'])} written")
+        if shown_use.get("usd"):
+            cost += f" · ≈${shown_use['usd']:.2f} at API prices"
+        if turn_num is None and total_turns > 1:
+            cost += f" (total across {total_turns} turns)"
     lines.append(cost)
     if task.get("series"):
         pieces = task.get("pieces") or []
         lines.append(f"Series «{task['series']}», piece {pieces[-1].get('n') if pieces else 1}"
                      f" (the next one: delegate.py next {task['series']} \"…\")")
+    if total_turns:
+        lines.append(f"Turn {shown_turn} of {total_turns}"
+                     + (f" (other turns: delegate.py result {short} --turn N)" if total_turns > 1 else ""))
     resumed = d.turn_resumes(task)
     if resumed:
         lines.append(f"Resumed automatically after {len(resumed)} error{'s' if len(resumed) > 1 else ''}: "
                      + "; ".join(f"«{str(r.get('error') or '?')[:120]}»" for r in resumed))
     if task.get("outbox"):
         lines.append(f"{len(task['outbox'])} message(s) from you wait for its turn to end — they go out as the next turn.")
-    files, note = changed_files(task) if state != "running" else ([], "")
-    if files:
-        lines += ["", "Files changed since it started (+added −removed lines):"]
+    mine, other, outside, note = split_changes(task) if state != "running" else ([], [], [], "")
+    if mine:
+        lines += ["", "Files it changed (+added −removed lines):"]
         lines += [f"  {f['kind']} {f['rel']}" + ("  (old text not kept)" if f.get("no_old") else f"  +{f['plus']} −{f['minus']}")
-                  for f in files[:30]]
-        if len(files) > 30:
-            lines.append(f"  … and {len(files) - 30} more (delegate.py diff {short} --stat)")
+                  for f in mine[:30]]
+        if len(mine) > 30:
+            lines.append(f"  … and {len(mine) - 30} more (delegate.py diff {short} --stat)")
     elif state == "done" and not failed:
-        lines += ["", "Files changed: none."]
+        lines += ["", "It changed no files in the folder." if outside else "It changed no files."]
+    if outside:
+        shown_out = ", ".join(outside[:10]) + (f" … and {len(outside) - 10} more" if len(outside) > 10 else "")
+        lines.append(f"Outside the folder: {shown_out}")
+    if other:
+        names = ", ".join(f["rel"] for f in other[:8]) + (" …" if len(other) > 8 else "")
+        noun = f"{len(other)} file{'s' if len(other) != 1 else ''}"
+        if agent_ran_commands(task):
+            lines.append(f"Also changed in the folder while it worked — by its commands or by other programs: {noun} ({names})")
+        else:
+            lines.append(f"Also changed in the folder meanwhile, not by it: {noun} ({names})")
     if note:
         lines.append(f"(Diff: {note}.)")
     commands = []
@@ -1020,10 +1129,7 @@ def render(task: dict, state: str, info: dict, full: bool = False) -> Tuple[str,
     if commands:
         lines += ["", "Commands it ran (exit code):"]
         for c in commands[-10:]:
-            mark = "✓" if c["code"] == 0 else "✗" if isinstance(c["code"], int) else "·"
-            code = c["code"] if isinstance(c["code"], int) else "?"
-            shown = c["line"] if len(c["line"]) <= 110 else c["line"][:107] + "…"
-            lines.append(f"  {mark} {shown} → {code}" + (f" · {c['out']}" if c["out"] else ""))
+            lines.append(d.format_command(c))
     blocked = info.get("denied") or []
     if blocked:
         lines += ["", "⚠ Not allowed without a person's approval (a headless run can't ask — the agent went on "
@@ -1031,12 +1137,23 @@ def render(task: dict, state: str, info: dict, full: bool = False) -> Tuple[str,
     talk = d.chat_lines(task, int(task.get("turn") or 0))
     if talk:
         lines += ["", "Talk with you while it worked:"] + talk
-    final = report_text(task)
+    if turn_num is not None:
+        msgs = turn_msgs(task, turn_num - 1)
+        final = d.format_all_messages(msgs) if all_msgs else d.assemble_report(msgs)
+    elif all_msgs:
+        msgs = []
+        for n in range(lo, len(turns)):
+            msgs.extend(turn_msgs(task, n))
+        final = d.format_all_messages(msgs)
+    else:
+        final = report_text(task)
     if final:
         text = d.clean(final, task)
-        if not full and len(text) > d.REPORT_LIMIT:
-            text = text[:d.REPORT_LIMIT].rstrip() + f"\n… [cut — delegate.py result {short} --full]"
-        lines += ["", "The agent's report (its own words — check before you rely on it):", text]
+        if not full and not all_msgs and len(text) > d.REPORT_LIMIT:
+            text = d.truncate_report(text, short)
+        label = ("All agent messages of this turn:" if all_msgs else
+                 "The agent's report (its own words — check before you rely on it):")
+        lines += ["", label, text]
     elif state == "done":
         lines += ["", "The agent left no final message."]
     nxt = {"done": f"Next: review → delegate.py diff {short}; follow-up in the same conversation → delegate.py send "

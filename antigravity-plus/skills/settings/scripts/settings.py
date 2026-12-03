@@ -8,6 +8,7 @@
   settings.py mcp add NAME --url URL           a remote (Streamable HTTP) server
   settings.py mcp remove NAME
   settings.py plugin [KEY VALUE …]             Antigravity Plus settings (same as memory.py config)
+  settings.py cli-mcp [status|allow|deny GROUP]  CLI MCP tool permissions in ~/.gemini/antigravity-cli/settings.json (user-only for allow/deny)
 
 `--env KEY` without a value takes it from the environment or the workspace's .env, so the secret never appears in
 the conversation. MCP changes are applied right away (the language server reloads its servers). Antigravity's own
@@ -29,9 +30,11 @@ from typing import Dict, List, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(PLUGIN, "hooks"))
 sys.path.insert(0, os.path.join(PLUGIN, "skills", "memory", "scripts"))
 import checks  # noqa: E402
+import cli_mcp  # noqa: E402
 import compat  # noqa: E402
 import conversation as conv  # noqa: E402
 import memory as memstore  # noqa: E402
@@ -89,7 +92,8 @@ def project_of(ws: str) -> Optional[dict]:
 
 def git(args: List[str], cwd: str) -> Optional[str]:
     try:
-        r = subprocess.run(["git"] + args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
+        r = subprocess.run(["git"] + args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=10, **compat.no_window())
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout.strip() if r.returncode == 0 else None
@@ -140,6 +144,10 @@ def show(ws: str) -> str:
         out += [f"- {describe_server(n, s)}" for n, s in servers.items()] or ["- none"]
     except (OSError, ValueError) as e:
         out.append(f"- the file isn't valid JSON: {e}")
+    cm = cli_mcp.status()
+    cm_path = str(cm["path"]).replace(os.path.expanduser("~"), "~")
+    out.append(f"- CLI background tasks (`{cli_mcp.SERVER}` in `{cm_path}`): {cli_mcp.format_status(cm)}")
+    out.append("  Toggle yourself (user-only): `python3 ~/.gemini/config/plugins/antigravity-plus/skills/settings/scripts/settings.py cli-mcp allow|deny tools|browser|all`")
     s = memstore.settings()
     out.append("\n## Antigravity Plus — `settings.py plugin <key> <value>` (on|off; recent-conversations N; "
                "agent-priority normal|below_normal|idle; heavy-max N; heavy-programs a,b,c|default)")
@@ -255,6 +263,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     rm.add_argument("name")
     sp = sub.add_parser("plugin")
     sp.add_argument("pairs", nargs="*")
+    cm = sub.add_parser("cli-mcp").add_subparsers(dest="cli_action")
+    cm.add_parser("status")
+    for act in ("allow", "deny"):
+        p = cm.add_parser(act)
+        p.add_argument("group", choices=("tools", "browser", "all"))
     argv = list(sys.argv[1:] if argv is None else argv)
     extra: List[str] = []
     if "--" in argv:  # the MCP server's own arguments (they often start with "-")
@@ -266,7 +279,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(show(os.path.realpath(os.path.expanduser(getattr(a, "workspace", os.getcwd())))))
         return 0
     if a.cmd == "plugin":
-        return subprocess.run([sys.executable, MEMORY_PY, "config"] + a.pairs).returncode
+        return subprocess.run([sys.executable, MEMORY_PY, "config"] + a.pairs, **compat.no_window()).returncode
+    if a.cmd == "cli-mcp":
+        if a.cli_action in (None, "status"):
+            return cli_mcp.main(["status"])
+        return cli_mcp.main([a.cli_action, a.group])
     try:
         servers = mcp_servers()
     except (OSError, ValueError) as e:

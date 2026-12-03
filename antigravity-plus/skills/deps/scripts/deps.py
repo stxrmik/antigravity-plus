@@ -24,6 +24,9 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "hooks")))
+import compat  # noqa: E402
+
 WINDOWS = os.name == "nt"
 DEFAULT_TIMEOUT = 120.0
 MAX_DEPTH = 6
@@ -212,7 +215,7 @@ def _git_tracked(folder: str, path: str) -> bool:
         rel = os.path.relpath(path, folder).replace(os.sep, "/")
         r = subprocess.run([git_bin, "-C", folder, "ls-files", "--", rel],
                            stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=5)
+                           encoding="utf-8", errors="replace", timeout=5, **compat.no_window())
         return r.returncode == 0 and bool(r.stdout.strip())
     except (OSError, subprocess.SubprocessError):
         return False
@@ -344,7 +347,8 @@ def _kill_tree(pid: int) -> None:
     if WINDOWS:
         taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
         try:
-            subprocess.run([taskkill, "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=10)
+            subprocess.run([taskkill, "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=10,
+                           **compat.no_window())
         except (OSError, subprocess.TimeoutExpired):
             pass
         return

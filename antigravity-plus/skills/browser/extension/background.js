@@ -5,7 +5,15 @@
 
 import * as cdp from "./cdp.js";
 import { createChatManager } from "./chat.js";
-import { createHubManager } from "./hubs.js";
+import { createHubManager, selectHubUpdate } from "./hubs.js";
+import {
+  JS_MODES,
+  checkJsAllowed,
+  matchesSiteList,
+  migrateJsSettings,
+  normalizeSiteEntry,
+  normalizeSiteList,
+} from "./js_policy.js";
 import { parseKeyCombo } from "./keys.js";
 import { mountOrUpdateOverlay, unmountOverlay } from "./overlay.js";
 import {
@@ -70,7 +78,8 @@ let state = {
   allowed: true,
   tabAccess: "agent",
   allowChatTab: true,
-  allowJs: false,
+  jsMode: "off",
+  jsSites: [],
   openMode: "tab",
   approvedSites: [],
   notifications: false,
@@ -228,45 +237,8 @@ function randomBrowserId() {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function normalizeSiteEntry(raw) {
-  let s = String(raw || "").trim().toLowerCase();
-  if (!s) return "";
-  if (/^https?:\/\//.test(s)) {
-    try {
-      const u = new URL(s);
-      s = u.port ? `${u.hostname}:${u.port}` : u.hostname;
-    } catch (_err) {
-      return "";
-    }
-  } else {
-    s = s.split("/")[0].replace(/^\*\./, "");
-  }
-  if (!s || /\s/.test(s)) return "";
-  return s;
-}
-
 function isApprovedSite(url) {
-  if (!Array.isArray(state.approvedSites) || state.approvedSites.length === 0) return false;
-  let parsed;
-  try {
-    parsed = new URL(String(url || ""));
-  } catch (_err) {
-    return false;
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-  const hostname = parsed.hostname.toLowerCase();
-  const hostPort = parsed.port ? `${hostname}:${parsed.port}` : hostname;
-
-  for (const raw of state.approvedSites) {
-    const entry = normalizeSiteEntry(raw);
-    if (!entry) continue;
-    if (entry.includes(":")) {
-      if (hostPort === entry) return true;
-    } else if (hostname === entry || hostname.endsWith(`.${entry}`)) {
-      return true;
-    }
-  }
-  return false;
+  return matchesSiteList(url, state.approvedSites);
 }
 
 function isRestrictedUrl(url) {
@@ -303,7 +275,9 @@ const hubManager = createHubManager({
     tab_access: state.tabAccess === "all" ? "all" : "agent",
     allowed_tabs: Array.from(allowedTabs),
     all_tabs: state.tabAccess === "all",
-    allow_js: Boolean(state.allowJs),
+    allow_js: state.jsMode === "everywhere",
+    js_mode: state.jsMode,
+    js_sites: state.jsSites,
     name: state.name,
   }),
   onCommand: (_hubId, msg, sendReply) => {
@@ -404,6 +378,8 @@ async function loadState() {
     "tabAccess",
     "onlyGroup",
     "allowChatTab",
+    "jsMode",
+    "jsSites",
     "allowJs",
     "openMode",
     "approvedSites",
@@ -435,11 +411,11 @@ async function loadState() {
     if (stored.onlyGroup !== undefined) migratedTabAccess = true;
   }
   state.allowChatTab = stored.allowChatTab !== undefined ? Boolean(stored.allowChatTab) : true;
-  state.allowJs = stored.allowJs !== undefined ? Boolean(stored.allowJs) : false;
+  const jsMigrated = migrateJsSettings(stored);
+  state.jsMode = jsMigrated.jsMode;
+  state.jsSites = jsMigrated.jsSites;
   state.openMode = stored.openMode === "window" ? "window" : "tab";
-  state.approvedSites = Array.isArray(stored.approvedSites)
-    ? stored.approvedSites.map(normalizeSiteEntry).filter(Boolean)
-    : [];
+  state.approvedSites = normalizeSiteList(stored.approvedSites);
   state.notifications = stored.notifications !== undefined ? Boolean(stored.notifications) : false;
   state.theme = stored.theme === "dark" || stored.theme === "light" ? stored.theme : "system";
   state.actions = Array.isArray(stored.actions) ? stored.actions.slice(0, MAX_ACTIONS) : [];
@@ -456,7 +432,7 @@ async function loadState() {
 
   await hubManager.loadHubs();
 
-  if (!stored.browserId || !stored.name || migratedTabAccess) {
+  if (!stored.browserId || !stored.name || migratedTabAccess || jsMigrated.migrated) {
     await saveState();
   }
 }
@@ -483,7 +459,9 @@ async function saveState() {
     allowed: state.allowed,
     tabAccess: state.tabAccess,
     allowChatTab: state.allowChatTab,
-    allowJs: state.allowJs,
+    jsMode: state.jsMode,
+    jsSites: state.jsSites,
+    allowJs: state.jsMode === "everywhere",
     openMode: state.openMode,
     approvedSites: state.approvedSites,
     notifications: state.notifications,
@@ -500,54 +478,26 @@ function overallStatus() {
   return "disconnected";
 }
 
-function parseVersionParts(v) {
-  return String(v || "")
-    .split(".")
-    .map((part) => {
-      const m = /^\d+/.exec(part.trim());
-      return m ? Number(m[0]) : 0;
-    });
-}
-
-function isVersionNewer(candidate, current) {
-  if (!candidate || !current) return false;
-  const a = parseVersionParts(candidate);
-  const b = parseVersionParts(current);
-  const len = Math.max(a.length, b.length);
-  for (let i = 0; i < len; i += 1) {
-    const av = a[i] || 0;
-    const bv = b[i] || 0;
-    if (av !== bv) return av > bv;
-  }
-  return false;
-}
-
-function updateAvailableVersion(hubs) {
-  const current = chrome.runtime.getManifest().version || "";
-  let best = "";
-  for (const h of hubs) {
-    if (h.status !== "connected" || !h.extensionVersion) continue;
-    if (isVersionNewer(h.extensionVersion, current) && (!best || isVersionNewer(h.extensionVersion, best))) {
-      best = h.extensionVersion;
-    }
-  }
-  return best;
-}
-
 function publicState() {
   const hubs = hubManager.publicHubs();
+  const currentVersion = chrome.runtime.getManifest().version || "";
+  const update = selectHubUpdate(hubs, currentVersion);
   return {
     hubs,
     paired: hubs.length > 0,
     status: overallStatus(),
-    version: chrome.runtime.getManifest().version || "",
-    updateAvailable: updateAvailableVersion(hubs),
+    version: currentVersion,
+    updateAvailable: update.version,
+    updateSource: update.source,
+    updateDownloadUrl: update.downloadUrl,
     name: state.name,
     allowed: state.allowed,
     tabAccess: state.tabAccess,
     allowChatTab: state.allowChatTab,
     allowedTabs: Array.from(allowedTabs),
-    allowJs: state.allowJs,
+    jsMode: state.jsMode,
+    jsSites: state.jsSites,
+    allowJs: state.jsMode === "everywhere",
     openMode: state.openMode,
     approvedSites: state.approvedSites,
     notifications: state.notifications,
@@ -1550,13 +1500,15 @@ async function dispatchOp(op, args, onTabActive = null) {
     }
 
     case "eval": {
-      if (!state.allowJs) {
-        throw new OpError(
-          "not_allowed",
-          'JavaScript evaluation is disabled. Enable "Allow JavaScript" in Antigravity Plus settings.',
-        );
+      if (state.jsMode === "off") {
+        const check = checkJsAllowed(state.jsMode, state.jsSites, "");
+        throw new OpError("not_allowed", check.error);
       }
       const tab = await resolveTargetTab(args.tabId);
+      const jsCheck = checkJsAllowed(state.jsMode, state.jsSites, tab.url || "");
+      if (!jsCheck.allowed) {
+        throw new OpError("not_allowed", jsCheck.error);
+      }
       const data = await cdp.evaluateJs(tab.id, args.expression);
       return {
         data: { tabId: tab.id, url: tab.url || "", title: tab.title || "", ...data },
@@ -1933,7 +1885,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         state.tabAccess = msg.onlyGroup ? "agent" : "all";
       }
       if (msg.allowChatTab !== undefined) state.allowChatTab = Boolean(msg.allowChatTab);
-      if (msg.allowJs !== undefined) state.allowJs = Boolean(msg.allowJs);
+      if (JS_MODES.has(msg.jsMode)) {
+        state.jsMode = msg.jsMode;
+      } else if (msg.allowJs !== undefined) {
+        state.jsMode = msg.allowJs ? "everywhere" : "off";
+      }
+      if (Array.isArray(msg.jsSites)) {
+        state.jsSites = normalizeSiteList(msg.jsSites);
+      }
       if (msg.openMode === "tab" || msg.openMode === "window") {
         state.openMode = msg.openMode;
       }

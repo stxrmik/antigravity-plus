@@ -190,7 +190,7 @@ def alive(pid: int) -> bool:
         return False
     try:  # a zombie (our own child that ended) counts as gone
         r = subprocess.run(["ps", "-o", "stat=", "-p", str(int(pid))], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=5)
+                           encoding="utf-8", errors="replace", timeout=5, **HIDE)
         return not r.stdout.strip().startswith("Z")
     except (OSError, subprocess.SubprocessError):
         return True

@@ -27,6 +27,9 @@ import sys
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "hooks")))
+import compat  # noqa: E402
+
 WINDOWS = os.name == "nt"
 MAC = sys.platform == "darwin"
 
@@ -117,6 +120,7 @@ def run_cmd(cmd: List[str], cwd: str, timeout: float = 30.0) -> Tuple[int, str, 
             errors="replace",
             timeout=timeout,
             stdin=subprocess.DEVNULL,
+            **compat.no_window(),
         )
         return r.returncode, r.stdout, r.stderr
     except subprocess.TimeoutExpired:

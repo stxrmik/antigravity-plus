@@ -148,7 +148,7 @@ def hub_settings() -> Dict[str, Any]:
             out["port"] = bh["port"]
         if isinstance(bh.get("rewriteLocalhost"), bool):
             out["rewriteLocalhost"] = bh["rewriteLocalhost"]
-        if bh.get("default") is None or isinstance(bh.get("default"), str):
+        if "default" in bh and (bh["default"] is None or isinstance(bh["default"], str)):
             out["default"] = bh["default"]
         if isinstance(bh.get("chat"), bool):
             out["chat"] = bh["chat"]
@@ -1099,9 +1099,48 @@ class BrowserHub:
                 })
         return out
 
+    def _has_local_paired(self, paired_copy: Dict[str, Dict[str, Any]]) -> bool:
+        for b in paired_copy.values():
+            last_ip = str(b.get("last_ip") or "")
+            if last_ip and is_local_ip(last_ip):
+                return True
+        return False
+
+    def _lan_pair_hint(self) -> str:
+        if self.lan:
+            addrs = lan_ipv4_addresses()
+            if addrs:
+                shown = ", ".join(f"{ip}:{self.port}" for ip in addrs[:3])
+                return f"run `browser.py pair` (hub: {shown})"
+        return f"run `browser.py lan on` and `browser.py pair` (hub port {self.port})"
+
+    def _no_browser_hint(self, paired_copy: Dict[str, Dict[str, Any]], selector: Optional[str] = None) -> str:
+        low = (selector or "").strip().lower()
+        if low == "remote":
+            return f"No remote browser connected. To pair a LAN device, {self._lan_pair_hint()}."
+        local_paired = self._has_local_paired(paired_copy)
+        prefix = "No local browser connected." if low == "local" else "No connected browsers."
+        if local_paired:
+            msg = f"{prefix} Open Chrome (the extension reconnects automatically in ~30 s)."
+        else:
+            try:
+                ext_path, _, _ = ensure_permanent_extension()
+            except Exception:
+                ext_path = PERM_EXT_DIR
+            msg = (
+                f"{prefix} Install the Chrome extension: "
+                f"chrome://extensions → Developer mode → Load unpacked → {ext_path} "
+                "(auto-pairs on this computer)."
+            )
+        if low != "local":
+            msg += f" For a LAN device, {self._lan_pair_hint()}."
+        return msg
+
     def _describe_connected(self, sessions: List[BrowserSession]) -> str:
         if not sessions:
-            return "No connected browsers. Pair Chrome with `browser.py pair`."
+            with self.lock:
+                paired_copy = dict(self.paired)
+            return self._no_browser_hint(paired_copy)
         lines = ["Connected browsers:"]
         for s in sorted(sessions, key=lambda x: x.id):
             lines.append(f'  {s.id}  {s.where}  "{s.name}"  {s.ip}')
@@ -1115,7 +1154,7 @@ class BrowserHub:
             paired_copy = dict(self.paired)
 
         if not connected:
-            return None, "no_browser", "No connected browsers. Pair Chrome with `browser.py pair`."
+            return None, "no_browser", self._no_browser_hint(paired_copy, selector)
 
         sel = (selector or "").strip()
         if not sel:
@@ -1142,7 +1181,7 @@ class BrowserHub:
             if len(matches) == 1:
                 return matches[0], None, None
             if not matches:
-                return None, "no_browser", f"No {low} browser connected.\n" + self._describe_connected(connected)
+                return None, "no_browser", self._no_browser_hint(paired_copy, low) + "\n" + self._describe_connected(connected)
             return None, "ambiguous_browser", f"Multiple {low} browsers connected.\n" + self._describe_connected(matches)
         # 3. Case-insensitive substring on name
         matches = [s for s in connected if low in s.name.lower()]
@@ -2499,11 +2538,24 @@ def cmd_act(args: argparse.Namespace) -> int:
         return EXIT_ERR
 
     if not res.get("ok"):
+        code = str(res.get("code") or "failed")
+        err_msg = str(res.get("error") or "")
+        hint = ""
+        if op == "eval" and code == "not_allowed":
+            hint = (
+                'Hint: In the Antigravity Plus extension settings (Permissions -> Allow JavaScript), '
+                'add this site to the "Only on these sites" list or switch to "Everywhere".'
+            )
         if args.json:
-            _emit_json(res)
+            out_err = dict(res)
+            if hint and "hint" not in out_err:
+                out_err["hint"] = hint
+            _emit_json(out_err)
         else:
-            print(f"Error: {res.get('error')}", file=sys.stderr)
-        return _exit_code_for(str(res.get("code") or "failed"))
+            print(f"Error: {err_msg}", file=sys.stderr)
+            if hint and "only on these sites" not in err_msg.lower():
+                print(hint, file=sys.stderr)
+        return _exit_code_for(code)
 
     binfo = res.get("browser") or {}
     data = res.get("data") or {}

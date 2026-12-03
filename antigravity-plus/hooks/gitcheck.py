@@ -386,7 +386,7 @@ def git(args: List[str], cwd: str, timeout: float = 5.0) -> Optional[str]:
     try:
         r = subprocess.run(["git"] + args, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=timeout, stdin=subprocess.DEVNULL,
-                           env=dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C"))
+                           env=dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C"), **compat.no_window())
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout if r.returncode == 0 else None

@@ -65,10 +65,13 @@
       </div>
     </div>
 
-    <!-- Extension Update Banner (shown when permanent folder holds a newer version) -->
+    <!-- Extension Update Banner (shown when permanent folder or remote hub holds a newer version) -->
     <div id="updateBanner" class="update-banner hidden">
       <span id="updateBannerMsg" class="update-banner-text" data-i18n="updateReadyBanner">Update ready — press Reload</span>
-      <button id="reloadExtBtn" type="button" class="btn btn-sm btn-primary" data-i18n="reloadButton">Reload</button>
+      <div class="update-banner-actions">
+        <button id="downloadExtBtn" type="button" class="btn btn-sm btn-primary hidden" data-i18n="downloadUpdateButton">Download</button>
+        <button id="reloadExtBtn" type="button" class="btn btn-sm btn-primary" data-i18n="reloadButton">Reload</button>
+      </div>
     </div>
 
     <!-- Clear Result Toast -->

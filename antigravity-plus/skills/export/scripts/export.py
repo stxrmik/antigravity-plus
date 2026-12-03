@@ -19,6 +19,9 @@ import subprocess
 import sys
 from typing import List, Optional
 
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "hooks")))
+import compat  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "usage", "scripts"))
 from usage import (AccessDenied, MODEL_CHANGE_RE, PRODUCT_ROOTS, USER_REQ_RE, UUID_RE,  # noqa: E402
@@ -228,7 +231,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 3
 
     if a.clipboard:
-        subprocess.run(["pbcopy"], input=md, text=True, encoding="utf-8", errors="replace", check=False)
+        subprocess.run(["pbcopy"], input=md, text=True, encoding="utf-8", errors="replace", check=False,
+                       **compat.no_window())
         print(f"Скопировано в буфер обмена: {len(md)} символов.")
     if a.out or not a.clipboard:
         out = os.path.abspath(os.path.expanduser(a.out or f"conversation-{conv[:8]}.md"))

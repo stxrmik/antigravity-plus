@@ -165,6 +165,29 @@ check("detect: NO_COLOR=1 -> rich with color=None",
 check("detect: color depths truecolor / 256 / 16",
       d_tc.color == "truecolor" and d_256.color == "256" and d_16.color == "16",
       (d_tc.color, d_256.color, d_16.color))
+d_winvt = tui.detect(env={}, stdin_tty=True, stdout_tty=True, encoding="utf-8", windows=True, vt=lambda: True,
+                    win_build=22631)
+d_winold = tui.detect(env={}, stdin_tty=True, stdout_tty=True, encoding="utf-8", windows=True, vt=lambda: True,
+                      win_build=10586)
+check("detect: a Windows console in VT mode (no TERM) -> truecolor from build 14931 (Windows 10 1703), 16 before",
+      d_winvt.color == "truecolor" and d_winold.color == "16", (d_winvt.color, d_winold.color))
+check("detect: Apple Terminal -> truecolor on macOS 26+, 256 before; tmux and iTerm2/VS Code/Ghostty by TERM_PROGRAM",
+      tui.color_depth({"TERM": "xterm-256color", "TERM_PROGRAM": "Apple_Terminal"}, mac=26) == "truecolor"
+      and tui.color_depth({"TERM": "xterm-256color", "TERM_PROGRAM": "Apple_Terminal"}, mac=15) == "256"
+      and tui.color_depth({"TERM": "tmux-256color", "TERM_PROGRAM": "tmux"}, mac=26) == "256"
+      and all(tui.color_depth({"TERM": "xterm-256color", "TERM_PROGRAM": a}, mac=0) == "truecolor"
+              for a in ("iTerm.app", "vscode", "ghostty")))
+_ramp = [tui.gradient_at(tui.GRADIENT, i / 40) for i in range(41)]
+_jumps = [sum(abs(x - y) for x, y in zip(a, b)) for a, b in zip(_ramp, _ramp[1:])]
+check("gradient: passes through its stops, no step on a 41-cell line bigger than 3× the average (no kink, no band)",
+      _ramp[0] == tui.GRADIENT[0] and _ramp[20] == tui.GRADIENT[1] and _ramp[-1] == tui.GRADIENT[-1]
+      and max(_jumps) <= 3 * (sum(_jumps) / len(_jumps)), (max(_jumps), sum(_jumps) / len(_jumps)))
+_g256 = tui.Style("256").gradient("███ ███ ███", span=11)
+_codes = re.findall(r"\x1b\[38;5;(\d+)m", _g256)
+check("gradient at 256 colours: one colour per glyph (steps fall between letters), still changing along the line",
+      len(_codes) == 9 and len(set(_codes[0:3])) == 1 and len(set(_codes[3:6])) == 1 and len(set(_codes[6:9])) == 1
+      and _codes[0] != _codes[8], _codes)
+
 check("detect: cp1251 -> plain; windows without VT -> plain",
       not d_cp1251.rich and not d_win_novt.rich, (d_cp1251, d_win_novt))
 check("detect: AGP_INSTALL_UI=plain/rich overrides",
@@ -323,7 +346,7 @@ else:
     def run_pty(args, key_seq, cols=100, rows=30, wait_for="Which modules to install", extra_env=None):
         master, slave = pty.openpty()
         fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CI")}
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CI", "ANTIGRAVITY_AGENT")}
         env["TERM"] = "xterm-256color"
         env["COLORTERM"] = "truecolor"
         env["AGP_DEMO_FAST"] = "1"
@@ -404,7 +427,7 @@ else:
     import signal as _signal
     master, slave = pty.openpty()
     fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
-    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CI", "AGP_DEMO_FAST")}
+    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CI", "ANTIGRAVITY_AGENT", "AGP_DEMO_FAST")}
     env.update(TERM="xterm-256color")
     proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "install.py"), "--demo", "--lang", "en"],
                             stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True)
@@ -456,6 +479,473 @@ else:
           and "core" in (saved_choice.get("installed") or [])
           and echo_on and icanon_on,
           (rc_c, saved_choice.get("installed"), echo_on, icanon_on, lines_c[-10:]))
+
+    # 9d. --modules core,browser --lang en with AGP_BROWSER_NO_ENSURE=0 -> asks, "n" -> todo + hub stopped
+    settings_dir = os.path.join(home, ".gemini", "antigravity-plus")
+    settings_path = os.path.join(settings_dir, "settings.json")
+    os.makedirs(settings_dir, exist_ok=True)
+    try:
+        with open(settings_path, encoding="utf-8") as sf:
+            cfg = json.load(sf)
+        if not isinstance(cfg, dict):
+            cfg = {}
+    except (OSError, ValueError):
+        cfg = {}
+    bh = dict(cfg.get("browserHub") or {}) if isinstance(cfg.get("browserHub"), dict) else {}
+    bh["port"] = 0
+    cfg["browserHub"] = bh
+    with open(settings_path, "w", encoding="utf-8") as sf:
+        json.dump(cfg, sf)
+
+    rc_b, _raw_b, txt_b, lines_b, _attrs_b = run_pty(
+        ["--modules", "core,browser", "--lang", "en"],
+        [b"n"],
+        wait_for="Connect Chrome now",
+        extra_env={"AGP_BROWSER_NO_ENSURE": "0", "AGP_INSTALL_DOCTOR": "off"},
+    )
+    joined_b = "\n".join(lines_b)
+    browser_script = os.path.join(dest, "skills", "browser", "scripts", "browser.py")
+    hub_res = subprocess.run(
+        [sys.executable, "-X", "utf8", browser_script, "hub", "status", "--json"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+    )
+    hub_lines = [ln for ln in (hub_res.stdout or "").splitlines() if ln.strip().startswith("{")]
+    hub_json = json.loads(hub_lines[-1]) if hub_lines else {}
+    check("PTY --modules core,browser (n): exit 0, question asked, todo box + Load unpacked, hub stopped",
+          rc_b == 0
+          and "Connect Chrome now" in txt_b
+          and "extension not connected" in joined_b
+          and "Load unpacked" in joined_b
+          and "browser" in joined_b
+          and hub_res.returncode == 0
+          and hub_json.get("running") is False,
+          (rc_b, "Connect Chrome now" in txt_b, hub_res.returncode, hub_json, lines_b[-15:]))
+
+    # 9e. --modules core,browser --lang en with AGP_BROWSER_NO_ENSURE=1 -> no question, no hang
+    rc_bn, _raw_bn, txt_bn, lines_bn, _attrs_bn = run_pty(
+        ["--modules", "core,browser", "--lang", "en"],
+        [],
+        wait_for="not checked: no interactive terminal",
+        extra_env={"AGP_BROWSER_NO_ENSURE": "1", "AGP_INSTALL_DOCTOR": "off"},
+    )
+    joined_bn = "\n".join(lines_bn)
+    check("PTY --modules core,browser (AGP_BROWSER_NO_ENSURE=1): exit 0, no question, no hang",
+          rc_bn == 0
+          and "Connect Chrome now" not in txt_bn
+          and "not checked: no interactive terminal" in joined_bn
+          and "extension not connected" in joined_bn,
+          (rc_bn, "Connect Chrome now" in txt_bn, lines_bn[-15:]))
+
+# ── 10. Unit tests for install.chrome_extension (no network, no real Chrome) ──
+
+
+class _FakeStep:
+    def __init__(self, log: list, label: str) -> None:
+        self.log = log
+        self.label = label
+        self.updates: list = []
+
+    def __enter__(self) -> "_FakeStep":
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+    def update(self, msg: str) -> None:
+        self.updates.append(msg)
+
+    def ok(self, msg: str = "") -> None:
+        self.log.append((self.label, "ok", msg))
+
+    def warn(self, msg: str = "") -> None:
+        self.log.append((self.label, "warn", msg))
+
+    def skip(self, msg: str = "") -> None:
+        self.log.append((self.label, "skip", msg))
+
+
+class _FakeUI:
+    def __init__(self, rich: bool = True, interactive: bool = True, confirms: list | None = None) -> None:
+        self.rich = rich
+        self.caps = tui.Caps("rich" if rich else "plain", "16" if rich else None, interactive=interactive, unicode=True)
+        self.style = tui.Style(None)
+        self._confirms = list(confirms or [])
+        self.steps: list = []
+        self.confirm_calls: list = []
+        self.notes: list = []
+        self.paragraphs: list = []
+        self.lines: list = []
+
+    def step(self, label: str) -> _FakeStep:
+        return _FakeStep(self.steps, label)
+
+    def confirm(self, question: str, default: bool = False) -> bool:
+        self.confirm_calls.append((question, default))
+        return self._confirms.pop(0) if self._confirms else default
+
+    def note(self, text: str, kind: str = "info") -> None:
+        self.notes.append((kind, text))
+
+    def paragraph(self, text: str, indent: int = 5, dim: bool = True) -> None:
+        self.paragraphs.append((indent, dim, text))
+
+    def line(self, s: str = "") -> None:
+        self.lines.append(s)
+
+
+_saved_ext = {
+    "hub_get": _inst.hub_get,
+    "browser_cli": _inst.browser_cli,
+    "launch": _inst.launch,
+    "copy_text": _inst.copy_text,
+    "extension_version_of": _inst.extension_version_of,
+    "extensions_page": _inst.extensions_page,
+    "KeyReader": _inst.tui.KeyReader,
+    "EXT_WAIT": _inst.EXT_WAIT,
+    "EXT_WAIT_KNOWN": _inst.EXT_WAIT_KNOWN,
+    "no_ensure": os.environ.get("AGP_BROWSER_NO_ENSURE"),
+}
+_t_en = _inst.UI_TEXT["en"]
+
+try:
+    _inst.extension_version_of = lambda _folder: "0.32.0"
+    _inst.extensions_page = lambda: ("Google Chrome", "chrome://extensions", ["open", "-a", "Google Chrome", "chrome://extensions"])
+    _inst.EXT_WAIT = 0.08
+    _inst.EXT_WAIT_KNOWN = 0.08
+
+    def _run_case(hub_responses: list, cli_responses: list | None = None, confirms: list | None = None,
+                  keys: list | None = None, rich: bool = True, interactive: bool = True,
+                  no_ensure: str | None = None, want_ver: str = "0.32.0",
+                  fail_on_confirm: bool = False, launch_fn=None):
+        hub_calls: list = []
+        cli_calls: list = []
+        launch_calls: list = []
+        copy_calls: list = []
+        key_reader_opened = [0]
+        hub_iter = iter(hub_responses)
+        cli_iter = iter(cli_responses or [])
+        key_batches = list(keys or [])
+
+        def fake_hub_get(path: str, timeout: float = 2.0):
+            hub_calls.append(path)
+            return next(hub_iter, {})
+
+        def fake_cli(*args: str, timeout: float = 20.0):
+            cli_calls.append(args)
+            return next(cli_iter, {})
+
+        class FakeKeyReader:
+            def __enter__(self) -> "FakeKeyReader":
+                key_reader_opened[0] += 1
+                return self
+
+            def __exit__(self, *exc: object) -> bool:
+                return False
+
+            def read(self, timeout: float = 0.0) -> list:
+                time.sleep(0.01)
+                return key_batches.pop(0) if key_batches else []
+
+        _inst.extension_version_of = lambda _folder: want_ver
+        _inst.hub_get = fake_hub_get
+        _inst.browser_cli = fake_cli
+        if launch_fn is None:
+            _inst.launch = lambda cmd: (launch_calls.append(cmd) or True)
+        else:
+            _inst.launch = lambda cmd: (launch_calls.append(cmd), launch_fn(cmd))[1]
+        _inst.copy_text = lambda text: (copy_calls.append(text) or True)
+        _inst.tui.KeyReader = FakeKeyReader
+        if no_ensure is None:
+            os.environ.pop("AGP_BROWSER_NO_ENSURE", None)
+        else:
+            os.environ["AGP_BROWSER_NO_ENSURE"] = no_ensure
+        ui = _FakeUI(rich=rich, interactive=interactive, confirms=confirms)
+        if fail_on_confirm:
+            orig_confirm = ui.confirm
+
+            def _failing_confirm(question: str, default: bool = False) -> bool:
+                orig_confirm(question, default=default)
+                ui.rich = False
+                ui.caps.mode = "plain"
+                ui.caps.interactive = False
+                return default
+
+            ui.confirm = _failing_confirm  # type: ignore[method-assign]
+        res = _inst.chrome_extension(ui, _t_en)
+        return res, ui, hub_calls, cli_calls, launch_calls, copy_calls, key_reader_opened[0]
+
+    # 10a. AGP_BROWSER_NO_ENSURE=1 -> skip, hub_get and browser_cli not called
+    res_ne, ui_ne, hub_ne, cli_ne, _, _, _ = _run_case([], no_ensure="1")
+    check("chrome_extension: AGP_BROWSER_NO_ENSURE=1 -> todo, skipped, no hub_get/browser_cli",
+          res_ne == ("todo", "") and not hub_ne and not cli_ne
+          and ui_ne.steps == [(_t_en["s_ext"], "skip", _t_en["ext_no_tty"])],
+          (res_ne, hub_ne, cli_ne, ui_ne.steps))
+
+    # 10b. Non-interactive terminal -> skip, hub_get and browser_cli not called
+    res_nt, ui_nt, hub_nt, cli_nt, _, _, _ = _run_case([], interactive=False)
+    check("chrome_extension: non-interactive -> todo, skipped, no hub_get/browser_cli",
+          res_nt == ("todo", "") and not hub_nt and not cli_nt
+          and ui_nt.steps == [(_t_en["s_ext"], "skip", _t_en["ext_no_tty"])],
+          (res_nt, hub_nt, cli_nt, ui_nt.steps))
+
+    # 10c. Hub not running and ensure fails -> warn, todo, hub stop IS called (started=True before ensure)
+    res_ef, ui_ef, hub_ef, cli_ef, _, _, _ = _run_case(
+        [None],
+        [{"ok": False, "error": "port busy"}, {"ok": True}],
+    )
+    check("chrome_extension: ensure fails -> warn, todo, hub stop called",
+          res_ef == ("todo", "")
+          and hub_ef == ["/api/status"]
+          and cli_ef == [("ensure",), ("hub", "stop")]
+          and ui_ef.steps[-1][1] == "warn" and "port busy" in ui_ef.steps[-1][2],
+          (res_ef, hub_ef, cli_ef, ui_ef.steps))
+
+    # 10c2. Hub not running and ensure times out (returns None) -> hub stop IS still called
+    res_et, ui_et, _, cli_et, _, _, _ = _run_case([None], [None, {"ok": True}])
+    check("chrome_extension: ensure timeout (None) -> warn, todo, hub stop still called",
+          res_et == ("todo", "") and cli_et == [("ensure",), ("hub", "stop")]
+          and ui_et.steps[-1][1] == "warn",
+          (res_et, cli_et, ui_et.steps))
+
+    # 10c3. hub_get('/api/browsers') returns None (failure) vs empty list -> warn, no confirm
+    res_hf, ui_hf, hub_hf, cli_hf, _, _, _ = _run_case([{"pid": 4242, "port": 8765}, None])
+    check("chrome_extension: hub_get(/api/browsers) None -> warn, todo, no confirm",
+          res_hf == ("todo", "")
+          and hub_hf == ["/api/status", "/api/browsers"]
+          and not cli_hf and not ui_hf.confirm_calls
+          and ui_hf.steps[-1][1] == "warn",
+          (res_hf, hub_hf, ui_hf.confirm_calls, ui_hf.steps))
+
+    # 10d. Hub already running + local browser >= 0.32.0 -> ok, no confirm/launch/copy, hub stop NOT called
+    res_ok, ui_ok, hub_ok, cli_ok, ln_ok, cp_ok, _ = _run_case([
+        {"pid": 4242, "port": 8765},
+        {"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.32.0"}]},
+    ])
+    check("chrome_extension: hub running + connected >= want -> ok, no confirm/launch/copy, no stop",
+          res_ok == ("ok", "0.32.0")
+          and hub_ok == ["/api/status", "/api/browsers"]
+          and not cli_ok and not ui_ok.confirm_calls and not ln_ok and not cp_ok
+          and ui_ok.steps[-1][1] == "ok",
+          (res_ok, hub_ok, cli_ok, ui_ok.confirm_calls, ln_ok, cp_ok))
+
+    # 10d2. Empty want (missing manifest.json) accepts any version; empty browser version -> '?'
+    res_ew, ui_ew, _, _, _, _, _ = _run_case(
+        [{"pid": 4242, "port": 8765}, {"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": ""}]}],
+        want_ver="",
+    )
+    check("chrome_extension: empty want accepts any connected; empty browser version -> '?'",
+          res_ew == ("ok", "?") and ui_ew.steps[-1][1] == "ok" and "version ?" in ui_ew.steps[-1][2],
+          (res_ew, ui_ew.steps))
+
+    # 10e. Hub started by step + connected >= 0.32.0 -> ok, hub stop IS called
+    res_hs, ui_hs, _, cli_hs, _, _, _ = _run_case(
+        [None, {"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.32.0"}]}],
+        [{"ok": True}, {"ok": True}],
+    )
+    check("chrome_extension: hub started + connected >= want -> ok, hub stop called",
+          res_hs == ("ok", "0.32.0") and cli_hs == [("ensure",), ("hub", "stop")],
+          (res_hs, cli_hs))
+
+    # 10f. Connected but older -> note Reload, waits and gets new version -> ok, no confirm
+    res_old, ui_old, _, _, ln_old, cp_old, _ = _run_case([
+        {"pid": 4242, "port": 8765},
+        {"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.31.0"}]},
+        {"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.31.0"}]},
+        {"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.32.0"}]},
+    ])
+    check("chrome_extension: older connected -> Reload note + wait -> ok, no confirm/launch/copy",
+          res_old == ("ok", "0.32.0")
+          and not ui_old.confirm_calls and not ln_old and not cp_old
+          and any("Reload" in txt for _, txt in ui_old.notes)
+          and ui_old.steps[0][1] == "skip" and ui_old.steps[-1][1] == "ok",
+          (res_old, ui_old.notes, ui_old.steps))
+
+    # 10g. Previously paired, away -> waits EXT_WAIT_KNOWN, reconnects with >= want -> ok, no confirm
+    res_aw, ui_aw, _, _, ln_aw, cp_aw, _ = _run_case([
+        {"pid": 4242, "port": 8765},
+        {"browsers": [{"where": "local", "connected": False, "name": "Chrome", "version": "0.32.0"}]},
+        {"browsers": [{"where": "local", "connected": False, "name": "Chrome", "version": "0.32.0"}]},
+        {"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.32.0"}]},
+    ])
+    check("chrome_extension: known but away -> wait_known reconnects -> ok, no confirm",
+          res_aw == ("ok", "0.32.0") and not ui_aw.confirm_calls and not ln_aw and not cp_aw
+          and ui_aw.steps[0][1] == "skip" and ui_aw.steps[-1][1] == "ok",
+          (res_aw, ui_aw.steps))
+
+    # 10g2. Previously paired, away -> reconnects with OLDER version -> step skips (not ok!), then Reload -> ok
+    res_ao, ui_ao, _, _, ln_ao, cp_ao, _ = _run_case([
+        {"pid": 4242, "port": 8765},
+        {"browsers": [{"where": "local", "connected": False, "name": "Chrome", "version": "0.31.0"}]},
+        {"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.31.0"}]},
+        {"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.32.0"}]},
+    ])
+    check("chrome_extension: known away reconnects older -> skip (not ok) + Reload -> ok",
+          res_ao == ("ok", "0.32.0")
+          and not ui_ao.confirm_calls and not ln_ao and not cp_ao
+          and ui_ao.steps[1][1] == "skip" and "0.31.0" in ui_ao.steps[1][2]
+          and any("Reload" in txt for _, txt in ui_ao.notes)
+          and ui_ao.steps[-1][1] == "ok",
+          (res_ao, ui_ao.steps, ui_ao.notes))
+
+    # 10h. Never paired, confirm=False -> todo, no launch/copy, hub stop called when started
+    res_no, ui_no, _, cli_no, ln_no, cp_no, _ = _run_case(
+        [None, {"browsers": []}],
+        [{"ok": True}, {"ok": True}],
+        confirms=[False],
+    )
+    check("chrome_extension: never paired + confirm=False -> todo, no launch/copy, hub stop called",
+          res_no == ("todo", "") and len(ui_no.confirm_calls) == 1
+          and not ln_no and not cp_no and cli_no == [("ensure",), ("hub", "stop")],
+          (res_no, ui_no.confirm_calls, ln_no, cp_no, cli_no))
+
+    # 10i. Never paired, confirm=True -> launch + copy_text, connects on 2nd poll -> ok
+    res_yes, ui_yes, _, cli_yes, ln_yes, cp_yes, _ = _run_case(
+        [
+            {"pid": 4242, "port": 8765},
+            {"browsers": []},
+            {"browsers": []},
+            {"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.32.0"}]},
+        ],
+        confirms=[True],
+    )
+    check("chrome_extension: never paired + confirm=True -> launch+copy, connects -> ok, no stop",
+          res_yes == ("ok", "0.32.0")
+          and len(ui_yes.confirm_calls) == 1
+          and ln_yes == [["open", "-a", "Google Chrome", "chrome://extensions"]]
+          and cp_yes == [_inst.BROWSER_EXT]
+          and ("hub", "stop") not in cli_yes,
+          (res_yes, ln_yes, cp_yes, cli_yes))
+
+    # 10i2. macOS open -a with URL fails -> fallback to open -a <app> without URL + ext_opened_app note
+    if sys.platform == "darwin":
+        res_fb, ui_fb, _, _, ln_fb, _, _ = _run_case(
+            [
+                {"pid": 4242, "port": 8765},
+                {"browsers": []},
+                {"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.32.0"}]},
+            ],
+            confirms=[True],
+            launch_fn=lambda cmd: len(cmd) == 3,
+        )
+        check("chrome_extension: macOS open -a URL fails -> fallback without URL + manual page note",
+              res_fb == ("ok", "0.32.0")
+              and ln_fb == [["open", "-a", "Google Chrome", "chrome://extensions"], ["open", "-a", "Google Chrome"]]
+              and any("manually" in txt for _, txt in ui_fb.notes),
+              (res_fb, ln_fb, ui_fb.notes))
+
+    # 10j. Wait interrupted by Enter/esc/q -> skip, todo
+    res_sk, ui_sk, _, _, ln_sk, cp_sk, _ = _run_case(
+        [{"pid": 4242, "port": 8765}, {"browsers": []}, {"browsers": []}, {"browsers": []}],
+        confirms=[True],
+        keys=[["enter"]],
+    )
+    check("chrome_extension: Enter during wait -> skip, todo",
+          res_sk == ("todo", "") and len(ln_sk) == 1 and len(cp_sk) == 1
+          and ui_sk.steps[-1][1] == "skip",
+          (res_sk, ui_sk.steps))
+
+    # 10k. Wait timeout -> warn, todo
+    res_to, ui_to, _, _, _, _, _ = _run_case(
+        [{"pid": 4242, "port": 8765}] + [{"browsers": []}] * 30,
+        confirms=[True],
+    )
+    check("chrome_extension: wait timeout -> warn, todo",
+          res_to == ("todo", "") and ui_to.steps[-1][1] == "warn",
+          (res_to, ui_to.steps))
+
+    # 10l. fail_over during confirm -> returns todo without launch/copy/KeyReader; wait_extension skips KeyReader
+    res_fo, ui_fo, _, _, ln_fo, cp_fo, kr_fo = _run_case(
+        [{"pid": 4242, "port": 8765}, {"browsers": []}],
+        confirms=[True],
+        fail_on_confirm=True,
+    )
+    we_plain = _inst.wait_extension(_FakeUI(rich=False, interactive=False), _t_en, "w", "0.32.0", 0.05)
+    check("chrome_extension: fail_over on confirm -> todo without launch/copy/KeyReader",
+          res_fo == ("todo", "") and not ln_fo and not cp_fo and kr_fo == 0 and we_plain is None,
+          (res_fo, ln_fo, cp_fo, kr_fo, we_plain))
+finally:
+    _inst.hub_get = _saved_ext["hub_get"]
+    _inst.browser_cli = _saved_ext["browser_cli"]
+    _inst.launch = _saved_ext["launch"]
+    _inst.copy_text = _saved_ext["copy_text"]
+    _inst.extension_version_of = _saved_ext["extension_version_of"]
+    _inst.extensions_page = _saved_ext["extensions_page"]
+    _inst.tui.KeyReader = _saved_ext["KeyReader"]
+    _inst.EXT_WAIT = _saved_ext["EXT_WAIT"]
+    _inst.EXT_WAIT_KNOWN = _saved_ext["EXT_WAIT_KNOWN"]
+    if _saved_ext["no_ensure"] is None:
+        os.environ.pop("AGP_BROWSER_NO_ENSURE", None)
+    else:
+        os.environ["AGP_BROWSER_NO_ENSURE"] = _saved_ext["no_ensure"]
+
+# ── 11. Unit tests for install.cli_mcp_permissions ──
+_saved_cli_app = _inst.cli_app
+_t_ru = _inst.UI_TEXT["ru"]
+_cli_cfg = os.path.expanduser(os.path.join("~", ".gemini", "antigravity-cli", "settings.json"))
+try:
+    def _reset_cli_cfg(initial=None):
+        if os.path.exists(_cli_cfg):
+            os.remove(_cli_cfg)
+        if initial is not None:
+            os.makedirs(os.path.dirname(_cli_cfg), exist_ok=True)
+            with open(_cli_cfg, "w", encoding="utf-8") as f:
+                json.dump(initial, f)
+
+    # 11a. agy not installed -> returns None, no confirm, no file written
+    _reset_cli_cfg()
+    _inst.cli_app = lambda: (False, "")
+    ui_no_agy = _FakeUI(rich=True, interactive=True, confirms=[True, True])
+    res_no_agy = _inst.cli_mcp_permissions(ui_no_agy, _t_en, {"core", "browser"})
+    check("cli_mcp_permissions: no agy -> None, no confirm, no file",
+          res_no_agy is None and not ui_no_agy.confirm_calls and not os.path.exists(_cli_cfg),
+          (res_no_agy, ui_no_agy.confirm_calls))
+
+    # 11b. non-interactive -> returns None, no confirm, no file written
+    _reset_cli_cfg()
+    _inst.cli_app = lambda: (True, "1.5.22")
+    ui_nt_mcp = _FakeUI(rich=False, interactive=False, confirms=[True, True])
+    res_nt_mcp = _inst.cli_mcp_permissions(ui_nt_mcp, _t_en, {"core", "browser"})
+    check("cli_mcp_permissions: non-interactive -> None, no confirm, no file",
+          res_nt_mcp is None and not ui_nt_mcp.confirm_calls and not os.path.exists(_cli_cfg),
+          (res_nt_mcp, ui_nt_mcp.confirm_calls))
+
+    # 11c. interactive + defaults (True, False) -> writes core tools only, preserves foreign keys, no mcp(*)
+    _reset_cli_cfg({"trustedWorkspaces": ["/tmp/p"]})
+    ui_def = _FakeUI(rich=True, interactive=True, confirms=[True, False])
+    res_def = _inst.cli_mcp_permissions(ui_def, _t_ru, {"core", "browser"})
+    data_def = json.load(open(_cli_cfg, encoding="utf-8"))
+    allow_def = data_def.get("permissions", {}).get("allow", [])
+    check("cli_mcp_permissions: True/False -> core tools only, defaults (True, False), preserves foreign keys",
+          res_def is not None and int(res_def["tools_allowed"]) == int(res_def["tools_total"]) > 0  # type: ignore[arg-type]
+          and res_def["browser"] is False
+          and [d for _, d in ui_def.confirm_calls] == [True, False]
+          and data_def.get("trustedWorkspaces") == ["/tmp/p"]
+          and all("browser_" not in r for r in allow_def)
+          and "mcp(*)" not in allow_def,
+          (res_def, ui_def.confirm_calls, allow_def))
+
+    # 11d. interactive + True/True -> writes core + browser tools
+    ui_both = _FakeUI(rich=True, interactive=True, confirms=[True, True])
+    res_both = _inst.cli_mcp_permissions(ui_both, _t_ru, {"core", "browser"})
+    allow_both = json.load(open(_cli_cfg, encoding="utf-8")).get("permissions", {}).get("allow", [])
+    check("cli_mcp_permissions: True/True -> core + browser tools allowed",
+          res_both is not None and res_both["browser"] is True
+          and any("browser_" in r for r in allow_both) and "mcp(*)" not in allow_both,
+          (res_both, allow_both))
+
+    # 11e. interactive + False -> skips browser question, revokes rules
+    ui_no = _FakeUI(rich=True, interactive=True, confirms=[False])
+    res_no = _inst.cli_mcp_permissions(ui_no, _t_ru, {"core", "browser"})
+    allow_no = json.load(open(_cli_cfg, encoding="utf-8")).get("permissions", {}).get("allow", [])
+    check("cli_mcp_permissions: False -> skips browser question and revokes rules",
+          res_no is not None and res_no["tools_allowed"] == 0 and res_no["browser"] is False
+          and len(ui_no.confirm_calls) == 1 and allow_no == []
+          and ui_no.steps[-1][1] == "skip",
+          (res_no, ui_no.confirm_calls, allow_no))
+finally:
+    _inst.cli_app = _saved_cli_app
+    if os.path.exists(_cli_cfg):
+        os.remove(_cli_cfg)
 
 print("ALL OK" if ok else "FAILURES")
 sys.exit(0 if ok else 1)

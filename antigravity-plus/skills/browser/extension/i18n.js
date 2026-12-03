@@ -53,6 +53,14 @@ const FALLBACK_STRINGS = {
   tabAccessDesc: "Keep agents in the Antigravity group, allowed tabs and approved sites, or allow all non-restricted tabs.",
   tabAccessAgent: "Agent tabs, allowed tabs and sites",
   tabAccessAll: "All tabs",
+  jsModeLabel: "Allow JavaScript",
+  jsModeDesc: "Let agents run JavaScript expressions inside permitted tabs.",
+  jsModeOff: "Off",
+  jsModeSites: "Only on these sites",
+  jsModeEverywhere: "Everywhere",
+  jsSitesDesc: "Agents may run JavaScript on these hosts and their subdomains (for example, example.com also matches app.example.com).",
+  jsSitePlaceholder: "localhost:3000 or example.com",
+  jsSitesEmpty: "No JavaScript sites added yet.",
   toggleAllowChatTab: "Allow the tab you ask from in the chat",
   toggleAllowChatTabDesc: "Sending a message from the side panel grants agents access to that tab for this session.",
   allowedTabsHeading: "Allowed tabs",
@@ -102,6 +110,10 @@ const FALLBACK_STRINGS = {
   workspaceThisSite: "This site · $1",
   workspaceProjectsGroup: "Projects",
   menuClearSite: "Clear this site's conversations",
+  updateReadyBanner: "Update ready — press Reload",
+  updateRemoteBanner: "Version $1 is on the hub: download it, unzip over this extension's folder, then press Reload",
+  downloadUpdateButton: "Download",
+  reloadButton: "Reload",
   clearSiteConfirmTitle: "Clear conversations for $1?",
   clearSiteConfirmBody: "This deletes chat threads for $1 and the Antigravity conversations in its site folder. Conversations in your own projects stay in Antigravity.",
   clearAllSitesConfirmTitle: "Clear all site conversations on $1?",
@@ -316,4 +328,60 @@ export function formatWorkedSummary(durationSeconds, stepCount) {
     parts.push(formatStepsCount(stepCount));
   }
   return parts.join(" · ");
+}
+
+export function updateBannerModel(st) {
+  const version = st && st.updateAvailable ? String(st.updateAvailable) : "";
+  if (!version) {
+    return { visible: false, remote: false, message: "", downloadUrl: "" };
+  }
+  const isRemote = st.updateSource === "remote" && Boolean(st.updateDownloadUrl);
+  return {
+    visible: true,
+    remote: isRemote,
+    message: isRemote ? msg("updateRemoteBanner", [version]) : msg("updateReadyBanner"),
+    downloadUrl: isRemote ? String(st.updateDownloadUrl) : "",
+  };
+}
+
+export function renderUpdateBanner(st, doc = document) {
+  const banner = doc.getElementById("updateBanner");
+  if (!banner) return;
+  const info = updateBannerModel(st);
+  banner.classList.toggle("hidden", !info.visible);
+  if (!info.visible) return;
+  const msgEl = doc.getElementById("updateBannerMsg");
+  if (msgEl) msgEl.textContent = info.message;
+  const downloadBtn = doc.getElementById("downloadExtBtn");
+  const reloadBtn = doc.getElementById("reloadExtBtn");
+  if (downloadBtn) {
+    downloadBtn.classList.toggle("hidden", !info.remote);
+    downloadBtn.dataset.url = info.downloadUrl;
+  }
+  if (reloadBtn) {
+    reloadBtn.classList.toggle("btn-primary", !info.remote);
+  }
+}
+
+export function bindUpdateBannerActions(demo, doc = document) {
+  const reloadBtn = doc.getElementById("reloadExtBtn");
+  if (reloadBtn) {
+    reloadBtn.addEventListener("click", () => {
+      if (!demo && typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.reload === "function") {
+        chrome.runtime.reload();
+      }
+    });
+  }
+  const downloadBtn = doc.getElementById("downloadExtBtn");
+  if (downloadBtn) {
+    downloadBtn.addEventListener("click", () => {
+      const url = downloadBtn.dataset.url || "";
+      if (demo || !url) return;
+      if (typeof chrome !== "undefined" && chrome.tabs && typeof chrome.tabs.create === "function") {
+        chrome.tabs.create({ url }).catch(() => {});
+      } else if (typeof window !== "undefined" && typeof window.open === "function") {
+        window.open(url, "_blank", "noopener");
+      }
+    });
+  }
 }

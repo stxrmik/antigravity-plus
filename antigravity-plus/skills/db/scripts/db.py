@@ -43,6 +43,9 @@ import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "hooks")))
+import compat  # noqa: E402
+
 SKIP_DIRS = {
     ".git", "node_modules", ".venv", "venv", "env", ".tox", ".nox", ".direnv", "__pycache__", "__pypackages__",
     "site-packages", "dist", "build", ".next", "target", "vendor", "Pods", "DerivedData",
@@ -890,6 +893,7 @@ def _run_cmd(
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
+            **compat.no_window(),
         )
         return r.returncode, r.stdout or "", r.stderr or ""
     except subprocess.TimeoutExpired:

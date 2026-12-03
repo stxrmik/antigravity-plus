@@ -51,6 +51,8 @@ import sys
 import tempfile
 import textwrap
 import time
+import urllib.error
+import urllib.request
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -63,6 +65,7 @@ DEST = os.path.join(os.path.expanduser("~"), ".gemini", "config", "plugins", "an
 DATA = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-plus")  # memory, settings, state, logs
 CHOICE = os.path.join(DATA, "modules.json")                                   # the modules chosen (read by the hooks)
 BROWSER_EXT = os.path.join(DATA, "browser", "extension")                      # permanent Chrome extension folder (synced in place)
+BROWSER_HUB = os.path.join(DATA, "browser", "hub.json")                       # running browser hub port & token
 CLAUDE = os.path.join(os.path.expanduser("~"), ".claude")                    # Claude Code's own folder
 CLAUDE_SRC = os.path.join(HERE, "claude-code", "skills", "antigravity")
 CLAUDE_DEST = os.path.join(CLAUDE, "skills", "antigravity")
@@ -155,6 +158,29 @@ UI_TEXT = {
         "list_head": "Модули Antigravity Plus", "on": "установлен", "off": "не установлен",
         "demo": "Демо: ничего не устанавливается и не меняется", "sample": "образец", "demo_fail": "Демо: сбой шага",
         "demo_fail_hint": "Так выглядит сбой: текст ошибки раскрыт, ниже — подсказка, что делать.",
+        "s_ext": "Расширение Chrome", "ext": "Chrome", "ext_ok": "подключено: {name} · версия {v}",
+        "ext_none": "не подключено", "ext_old": "в браузере версия {old}, нужна {new}", "ext_away": "браузер не на связи",
+        "ext_q": "Подключить Chrome сейчас? Агенты смогут открывать страницы и работать в вашем браузере",
+        "ext_opened": "{app} открыт на {page}.",
+        "ext_opened_app": "{app} открыт — откройте {page} вручную.",
+        "ext_how": "В {page}: включите «Режим разработчика» → «Загрузить распакованное расширение» → выберите папку:",
+        "ext_copied_mac": "Путь уже скопирован: в окне выбора нажмите ⌘⇧G, вставьте (⌘V) и Enter, потом «Выбрать».",
+        "ext_copied_win": "Путь уже скопирован: в окне выбора нажмите Alt+D (или Ctrl+L), вставьте (Ctrl+V) и Enter, потом «Выбор папки».",
+        "ext_copied_linux": "Путь уже скопирован: в окне выбора нажмите Ctrl+L, вставьте и нажмите Enter.",
+        "ext_reload": "Нажмите Reload в боковой панели расширения (или на {page}) — оно загрузит версию {new}.",
+        "ext_wait": "Жду, пока расширение подключится", "ext_wait_known": "Жду браузер с расширением (если закрыт — откройте)",
+        "ext_wait_reload": "Жду, пока расширение перезагрузится", "ext_skip_key": "Enter — пропустить",
+        "ext_skipped": "пропущено", "ext_timeout": "не подключилось за {n} мин",
+        "ext_no_hub": "хаб браузера не запустился: {e}", "ext_no_tty": "не проверялось: нет интерактивного терминала",
+        "ext_box_ok": "подключён · расширение {v}", "ext_box_todo": "расширение не подключено",
+        "next_ext": "Chrome: {page} → «Режим разработчика» → «Загрузить распакованное расширение» → {path}",
+        "s_cli_mcp": "MCP-инструменты в CLI-заданиях", "cli_mcp": "CLI MCP",
+        "cli_mcp_q": "Разрешить инструменты Antigravity Plus в фоновых заданиях CLI?",
+        "cli_mcp_browser_q": "…и браузер (ваш Chrome с входом в аккаунты), без присмотра?",
+        "cli_mcp_ok": "разрешено {n} из {m}; браузер — {br}", "cli_mcp_none": "не разрешены",
+        "cli_mcp_bad": "не удалось обновить settings.json: {e}",
+        "cli_mcp_yes": "да", "cli_mcp_no": "нет",
+        "cli_mcp_box_ok": "разрешено {n} из {m} · браузер — {br}", "cli_mcp_box_no": "не разрешены",
     },
     "en": {
         "tagline": "Claude Code-style engineering discipline for Google Antigravity",
@@ -200,6 +226,29 @@ UI_TEXT = {
         "list_head": "Antigravity Plus modules", "on": "installed", "off": "not installed",
         "demo": "Demo: nothing is installed or changed", "sample": "sample", "demo_fail": "Demo: a failing step",
         "demo_fail_hint": "This is what a failure looks like: the error is expanded, with a hint below.",
+        "s_ext": "Chrome extension", "ext": "Chrome", "ext_ok": "connected: {name} · version {v}",
+        "ext_none": "not connected", "ext_old": "the browser has version {old}, {new} is needed", "ext_away": "the browser isn't connected",
+        "ext_q": "Connect Chrome now? Agents will be able to open pages and work in your browser",
+        "ext_opened": "{app} is open at {page}.",
+        "ext_opened_app": "{app} is open — open {page} manually.",
+        "ext_how": "At {page}: turn on Developer mode → Load unpacked → choose the folder:",
+        "ext_copied_mac": "The path is copied: in the folder dialog press ⌘⇧G, paste (⌘V), Enter, then Select.",
+        "ext_copied_win": "The path is copied: in the folder dialog press Alt+D (or Ctrl+L), paste (Ctrl+V), Enter, then Select Folder.",
+        "ext_copied_linux": "The path is copied: in the folder dialog press Ctrl+L, paste and press Enter.",
+        "ext_reload": "Press Reload in the extension's side panel (or at {page}): it loads version {new}.",
+        "ext_wait": "Waiting for the extension to connect", "ext_wait_known": "Waiting for the browser with the extension (open it if it's closed)",
+        "ext_wait_reload": "Waiting for the extension to reload", "ext_skip_key": "Enter: skip",
+        "ext_skipped": "skipped", "ext_timeout": "didn't connect in {n} min",
+        "ext_no_hub": "the browser hub didn't start: {e}", "ext_no_tty": "not checked: no interactive terminal",
+        "ext_box_ok": "connected · extension {v}", "ext_box_todo": "extension not connected",
+        "next_ext": "Chrome: {page} → Developer mode → Load unpacked → {path}",
+        "s_cli_mcp": "MCP tools in CLI tasks", "cli_mcp": "CLI MCP",
+        "cli_mcp_q": "Allow Antigravity Plus tools in headless CLI tasks?",
+        "cli_mcp_browser_q": "…and the browser (your signed-in Chrome), unattended?",
+        "cli_mcp_ok": "{n} of {m} allowed; browser — {br}", "cli_mcp_none": "not allowed",
+        "cli_mcp_bad": "couldn't update settings.json: {e}",
+        "cli_mcp_yes": "yes", "cli_mcp_no": "no",
+        "cli_mcp_box_ok": "{n} of {m} allowed · browser — {br}", "cli_mcp_box_no": "not allowed",
     },
 }
 
@@ -1111,8 +1160,290 @@ def run_doctor(capture: bool) -> Tuple[int, str]:
     if not capture:
         return subprocess.run(cmd, env=env).returncode, ""
     r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
-                       stdin=subprocess.DEVNULL, env=env)
+                       stdin=subprocess.DEVNULL, env=env,
+                       **({"creationflags": 0x08000000} if WINDOWS else {}))
     return r.returncode, (r.stdout or "") + (r.stderr or "")
+
+
+EXT_WAIT = 300.0  # seconds the interactive install waits for the Chrome extension to connect (Enter skips)
+EXT_WAIT_KNOWN = 40.0  # … for a browser set up here before: the extension looks for the hub every 30 s
+
+
+def browser_cli(*args: str, timeout: float = 20.0) -> Optional[dict]:
+    """The installed browser.py (module browser) with --json: its answer, or None."""
+    script = os.path.join(DEST, "skills", "browser", "scripts", "browser.py")
+    if not os.path.isfile(script):
+        return None
+    try:
+        r = subprocess.run([sys.executable, "-X", "utf8", script, *args, "--json"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL,
+                           env=dict(os.environ, PYTHONUTF8="1"),
+                           **({"creationflags": 0x08000000} if WINDOWS else {}))
+        found = [ln for ln in (r.stdout or "").splitlines() if ln.strip().startswith("{")]
+        got = json.loads(found[-1]) if found else None
+        return got if isinstance(got, dict) else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def extension_version_of(folder: str) -> str:
+    try:
+        with open(os.path.join(folder, "manifest.json"), encoding="utf-8") as f:
+            return str(json.load(f).get("version") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def version_tuple(v: object) -> Tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\d+", str(v or ""))[:4])
+
+
+def hub_get(path: str, timeout: float = 2.0) -> Optional[dict]:
+    """GET `path` from the running browser hub (port + X-AGP-Token in hub.json) without starting it."""
+    try:
+        with open(BROWSER_HUB, encoding="utf-8") as f:
+            info = json.load(f)
+        port = int(info.get("port") or 0)
+        token = str(info.get("api_token") or "")
+        if port <= 0:
+            return None
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers={"X-AGP-Token": token} if token else {})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError, urllib.error.URLError):
+        return None
+
+
+def version_ok(got_v: object, want: str) -> bool:
+    """True when `got_v` satisfies `want`; an empty `want` (missing/broken manifest.json) accepts any version."""
+    return not want or version_tuple(got_v) >= version_tuple(want)
+
+
+def local_chrome() -> Tuple[Optional[dict], bool, bool]:
+    """(connected local browser with newest extension or None, any local browser ever paired, hub responded)."""
+    res = hub_get("/api/browsers")
+    if res is None:
+        return None, False, False
+    items = [b for b in res.get("browsers") or [] if isinstance(b, dict) and b.get("where") == "local"]
+    live = sorted((b for b in items if b.get("connected")), key=lambda b: version_tuple(b.get("version")))
+    return (live[-1] if live else None), bool(items), True
+
+
+def extensions_page() -> Tuple[str, str, List[str]]:
+    """(the browser's name, its extensions page, the command that opens it there — [] when none was found)."""
+    page = "chrome://extensions"
+    if sys.platform == "darwin":
+        for app, scheme in (("Google Chrome", "chrome"), ("Chromium", "chrome"), ("Brave Browser", "brave"), ("Microsoft Edge", "edge")):
+            if any(os.path.isdir(os.path.join(d, app + ".app")) for d in ("/Applications", os.path.expanduser("~/Applications"))):
+                return app, scheme + "://extensions", ["open", "-a", app, scheme + "://extensions"]
+    elif WINDOWS:
+        roots = [r for r in (os.environ.get(v, "") for v in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")) if r]
+        for app, scheme, rel in (("Google Chrome", "chrome", ("Google", "Chrome", "Application", "chrome.exe")),
+                                 ("Chromium", "chrome", ("Chromium", "Application", "chrome.exe")),
+                                 ("Brave", "brave", ("BraveSoftware", "Brave-Browser", "Application", "brave.exe")),
+                                 ("Microsoft Edge", "edge", ("Microsoft", "Edge", "Application", "msedge.exe"))):
+            for root in roots:
+                exe = os.path.join(root, *rel)
+                if os.path.isfile(exe):
+                    return app, scheme + "://extensions", [exe, scheme + "://extensions"]
+    else:
+        for name, app, scheme in (("google-chrome", "Google Chrome", "chrome"), ("google-chrome-stable", "Google Chrome", "chrome"),
+                                  ("chromium", "Chromium", "chrome"), ("chromium-browser", "Chromium", "chrome"),
+                                  ("brave-browser", "Brave", "brave"), ("microsoft-edge", "Microsoft Edge", "edge")):
+            exe = shutil.which(name)
+            if exe:
+                return app, scheme + "://extensions", [exe, scheme + "://extensions"]
+    return "Chrome", page, []
+
+
+def launch(cmd: List[str]) -> bool:
+    """Start a program and leave it running on its own (a browser): True when it started."""
+    if not cmd:
+        return False
+    if sys.platform == "darwin":
+        try:
+            return subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=10).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+    kw: Dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if WINDOWS:
+        kw["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    else:
+        kw["start_new_session"] = True
+    try:
+        subprocess.Popen(cmd, **kw)
+        return True
+    except OSError:
+        return False
+
+
+def copy_text(text: str) -> bool:
+    """Put `text` on the clipboard: True when a clipboard tool took it."""
+    if sys.platform == "darwin":
+        tools = [["pbcopy"]]
+    elif WINDOWS:
+        tools = [["clip"]]
+    else:
+        tools = [["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]]
+    for cmd in tools:
+        if not shutil.which(cmd[0]):
+            continue
+        data = ("\ufeff" + text).encode("utf-16-le") if WINDOWS else text.encode("utf-8")  # clip.exe reads UTF-16 with a BOM
+        env = dict(os.environ, LANG="en_US.UTF-8", LC_CTYPE="en_US.UTF-8", LC_ALL="en_US.UTF-8") if sys.platform == "darwin" else dict(os.environ, LANG=os.environ.get("LANG") or "en_US.UTF-8")
+        try:  # no pipes for its output: wl-copy and xclip stay in the background to serve the clipboard
+            if subprocess.run(cmd, input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+                              env=env, **({"creationflags": 0x08000000} if WINDOWS else {})).returncode == 0:
+                return True
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return False
+
+
+def wait_extension(ui, t: dict, label: str, want: str, limit: float, min_ok: str = "") -> Optional[dict]:
+    """A step that waits for this computer's browser to connect with extension `want` or newer; Enter skips."""
+    if not (ui.rich and ui.caps.interactive):
+        return None
+    target = min_ok or want
+    end = time.time() + limit
+    with ui.step(label) as s:
+        s.update(t["ext_skip_key"])
+        with tui.KeyReader() as keys:
+            while time.time() < end:
+                got, _, hub_ok = local_chrome()
+                if not hub_ok:
+                    s.warn(t["ext_no_hub"].format(e="unreachable"))
+                    return None
+                if got and version_ok(got.get("version"), target):
+                    s.ok(t["ext_ok"].format(name=got.get("name") or "Chrome", v=got.get("version") or "?"))
+                    return got
+                if got and not want:
+                    s.skip(t["ext_old"].format(old=got.get("version") or "?", new=target))
+                    return got
+                if any(k in ("enter", "esc", "q", "s", "ctrl-c", "ctrl-d") for k in keys.read(1.0)):
+                    s.skip(t["ext_skipped"])
+                    return None
+        s.warn(t["ext_timeout"].format(n=max(1, int(limit // 60))))
+    return None
+
+
+def chrome_extension(ui, t: dict) -> Tuple[str, str]:
+    """The interactive install's Chrome step (module browser): find the extension connected to the hub; offer to set it
+    up (opens the extensions page, copies the folder's path, waits for it to connect) or to Reload an older one.
+    Without a terminal to ask in, or with AGP_BROWSER_NO_ENSURE=1 (tests), it only says where the folder is.
+    A hub it had to start is stopped afterwards: Antigravity's sidecar (Desktop) or SessionStart (CLI) runs the real one.
+    Returns (ok | todo, the connected extension's version)."""
+    want = extension_version_of(BROWSER_EXT)
+    app, page, opener = extensions_page()
+    if os.environ.get("AGP_BROWSER_NO_ENSURE") == "1" or not (ui.rich and ui.caps.interactive):
+        with ui.step(t["s_ext"]) as s:
+            s.skip(t["ext_no_tty"])
+        return "todo", ""
+    started = False
+    try:
+        with ui.step(t["s_ext"]) as s:
+            if hub_get("/api/status") is None:  # no answer: no hub (its /api/status has no «running» field)
+                started = True
+                res = browser_cli("ensure", timeout=30) or {}
+                if not res.get("ok"):
+                    s.warn(t["ext_no_hub"].format(e=res.get("error") or "?"))
+                    return "todo", ""
+            got, known, hub_ok = local_chrome()
+            if not hub_ok:
+                s.warn(t["ext_no_hub"].format(e="unreachable"))
+                return "todo", ""
+            if got and version_ok(got.get("version"), want):
+                s.ok(t["ext_ok"].format(name=got.get("name") or "Chrome", v=got.get("version") or "?"))
+                return "ok", str(got.get("version") or "?")
+            s.skip(t["ext_old"].format(old=got.get("version") or "?", new=want) if got
+                   else t["ext_away"] if known else t["ext_none"])
+        if not got and known:  # it was set up here before: Chrome is closed, or the extension looks for the hub every 30 s
+            got = wait_extension(ui, t, t["ext_wait_known"], "", EXT_WAIT_KNOWN, min_ok=want)
+            if got and version_ok(got.get("version"), want):
+                return "ok", str(got.get("version") or "?")
+        if got:  # connected, older: Reload loads the new files from the same folder
+            ui.note(t["ext_reload"].format(page=page, new=want))
+            got = wait_extension(ui, t, t["ext_wait_reload"], want, EXT_WAIT)
+            return ("ok", str(got.get("version") or "?")) if got else ("todo", "")
+        if not ui.confirm(t["ext_q"], default=True):
+            return "todo", ""
+        if not (ui.rich and ui.caps.interactive):
+            return "todo", ""
+        if launch(opener):
+            ui.note(t["ext_opened"].format(app=app, page=page))
+        elif sys.platform == "darwin" and len(opener) >= 3 and launch(opener[:3]):
+            ui.note(t["ext_opened_app"].format(app=app, page=page))
+        ui.paragraph(t["ext_how"].format(page=page), indent=3, dim=False)
+        ui.line("     " + ui.style.accent(BROWSER_EXT, bold=True))
+        if copy_text(BROWSER_EXT):
+            ui.paragraph(t["ext_copied_mac" if sys.platform == "darwin" else "ext_copied_win" if WINDOWS
+                           else "ext_copied_linux"], indent=3)
+        got = wait_extension(ui, t, t["ext_wait"], want, EXT_WAIT)
+        return ("ok", str(got.get("version") or "?")) if got else ("todo", "")
+    finally:
+        if started:
+            browser_cli("hub", "stop")
+
+
+def load_cli_mcp(plugin_dir: str):
+    """Load skills/settings/scripts/cli_mcp.py from `plugin_dir` (or SRC fallback)."""
+    import importlib.util
+    for base in (plugin_dir, SRC):
+        path = os.path.join(base, "skills", "settings", "scripts", "cli_mcp.py")
+        if os.path.isfile(path):
+            spec = importlib.util.spec_from_file_location("agp_install_cli_mcp", path)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+    return None
+
+
+def cli_mcp_permissions(ui, t: Dict[str, str], chosen: Set[str]) -> Optional[Dict[str, object]]:
+    """Interactive install step for Antigravity CLI MCP permissions (~/.gemini/antigravity-cli/settings.json).
+
+    Runs only when `agy` is installed AND the terminal is interactive; otherwise asks nothing and touches nothing.
+    """
+    if not cli_app()[0] or not (ui.rich and ui.caps.interactive):
+        return None
+    pdir = DEST if os.path.isfile(os.path.join(DEST, "mcp", "server.py")) else SRC
+    mod = load_cli_mcp(pdir)
+    if mod is None:
+        return None
+    st = mod.status(plugin_dir=pdir)
+    if st.get("error"):
+        with ui.step(t["s_cli_mcp"]) as s:
+            s.warn(t["cli_mcp_bad"].format(e=st["error"]))
+        return None
+    if int(st.get("tools_total") or 0) == 0 and int(st.get("browser_total") or 0) == 0:
+        return None
+    allow_tools = ui.confirm(t["cli_mcp_q"], default=True) if int(st.get("tools_total") or 0) > 0 else False
+    if not (ui.rich and ui.caps.interactive):
+        return None
+    allow_browser = False
+    if allow_tools and "browser" in chosen and int(st.get("browser_total") or 0) > 0:
+        allow_browser = ui.confirm(t["cli_mcp_browser_q"], default=False)
+        if not (ui.rich and ui.caps.interactive):
+            return None
+    with ui.step(t["s_cli_mcp"]) as s:
+        try:
+            res = mod.apply_rules(allow_tools=allow_tools, allow_browser=allow_browser, plugin_dir=pdir)
+        except (OSError, ValueError) as e:
+            s.warn(t["cli_mcp_bad"].format(e=e))
+            return None
+        n, m = int(res.get("tools_allowed") or 0), int(res.get("tools_total") or 0)
+        br = bool(res.get("all_browser"))
+        br_label = t["cli_mcp_yes"] if br else t["cli_mcp_no"]
+        if n > 0 or br:
+            s.ok(t["cli_mcp_ok"].format(n=n, m=m, br=br_label))
+        else:
+            s.skip(t["cli_mcp_none"])
+        return {"tools_allowed": n, "tools_total": m, "browser": br}
 
 
 def install_plain(a, lang: str) -> int:
@@ -1286,6 +1617,8 @@ def install_rich(a, lang: str, ui) -> int:
             s.warn(t["checks_bad"].format(n=len(problems)), body=problems, hint=t["doctor_hint"])
         else:
             s.ok(t["checks_ok"].format(n=good))
+    ext_state, ext_v = chrome_extension(ui, t) if "browser" in chosen else ("", "")
+    cli_mcp_state = cli_mcp_permissions(ui, t, chosen)
     left_out = [m["title"][lang] for m in MODULES if m["id"] not in chosen]
     title = (t["done_warn"].format(v=version_text) if problems else t["done_first"].format(v=version_text) if first or not old
              else t["done_update"].format(old=old, v=version_text) if old != version_text
@@ -1297,10 +1630,17 @@ def install_rich(a, lang: str, ui) -> int:
         lines.append((t["added"], ", ".join(BY_ID[x]["title"][lang] for x in new)))
     if "claude" in chosen and os.path.isdir(CLAUDE):
         lines.append((t["bridge"], short(CLAUDE_DEST)))
-    lines += ["", ui.style.bold(t["next"]),
-              "1. " + (t["next_restart"] if first else t["next_new"]),
-              "2. " + t["next_doctor"],
-              "3. " + t["next_choose"].format(cmd=script_cmd())]
+    if ext_state:
+        lines.append((t["ext"], t["ext_box_ok"].format(v=ext_v) if ext_state == "ok" else t["ext_box_todo"]))
+    if cli_mcp_state is not None:
+        n, m = cli_mcp_state["tools_allowed"], cli_mcp_state["tools_total"]
+        br_label = t["cli_mcp_yes"] if cli_mcp_state["browser"] else t["cli_mcp_no"]
+        lines.append((t["cli_mcp"], t["cli_mcp_box_ok"].format(n=n, m=m, br=br_label) if (n or cli_mcp_state["browser"]) else t["cli_mcp_box_no"]))
+    todo = [t["next_restart"] if first else t["next_new"]]
+    if ext_state == "todo":
+        todo.append(t["next_ext"].format(page=extensions_page()[1], path=short(BROWSER_EXT)))
+    todo += [t["next_doctor"], t["next_choose"].format(cmd=script_cmd())]
+    lines += ["", ui.style.bold(t["next"])] + [f"{i}. {x}" for i, x in enumerate(todo, 1)]
     ui.box(title, lines, "warn" if problems else "ok")
     return 0
 
@@ -1369,6 +1709,8 @@ def update_rich(lang: str, ui) -> int:
             s.ok(t["up_done"].format(old=old or "—", v=new))
         else:
             s.ok(t["up_same"].format(v=new or old or "?"))
+    if r.returncode == 0 and os.path.isfile(os.path.join(DEST, "skills", "browser", "SKILL.md")):
+        chrome_extension(ui, t)
     if r.returncode == 0:
         title = t["up_done"].format(old=old or "—", v=new) if new and new != old else t["up_same"].format(v=new or old or "?")
         ui.box(title, out.splitlines()[:40] or [""], "warn" if any(ln.strip().startswith(("❌", "⚠")) for ln in out.splitlines())
@@ -1434,7 +1776,8 @@ def demo(lang: str, ui) -> int:
             (t["s_hooks"], t["hooks_detail"].format(events=5, py="python3"), 0.5),
             (t["s_copy"].format(path=short(DEST)), t["updated"].format(n=37), 1.2),
             (t["s_save"], short(CHOICE), 0.3), (t["s_panel"], "sidecars/usage · Antigravity Desktop", 0.3),
-            (t["s_bridge"], short(CLAUDE_DEST), 0.6), (t["s_doctor"], t["checks_ok"].format(n=31), 2.4)]
+            (t["s_bridge"], short(CLAUDE_DEST), 0.6), (t["s_doctor"], t["checks_ok"].format(n=31), 2.4),
+            (t["s_ext"], t["ext_ok"].format(name="Chrome", v=version_of(SRC) or "?") + " · " + t["sample"], 1.2)]
     for label, detail, took in plan:
         with ui.step(label) as s:
             end = _t.time() + took * pause
@@ -1447,6 +1790,7 @@ def demo(lang: str, ui) -> int:
         (t["chosen"], t["chosen_v"].format(n=len(chosen), m=len(MODULES))
          + (" · " + t["left_out"].format(names=", ".join(left_out)) if left_out else "")),
         (t["bridge"], short(CLAUDE_DEST)),
+        (t["ext"], t["ext_box_ok"].format(v=version_of(SRC) or "?")),
         "", ui.style.bold(t["next"]), "1. " + t["next_restart"], "2. " + t["next_doctor"],
         "3. " + t["next_choose"].format(cmd=script_cmd())])
     ui.line()

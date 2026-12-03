@@ -53,7 +53,10 @@
       <!-- Extension Update Banner -->
       <div id="updateBanner" class="update-banner hidden">
         <span id="updateBannerMsg" class="update-banner-text" data-i18n="updateReadyBanner">Update ready — press Reload</span>
-        <button id="reloadExtBtn" type="button" class="btn btn-sm btn-primary" data-i18n="reloadButton">Reload</button>
+        <div class="update-banner-actions">
+          <button id="downloadExtBtn" type="button" class="btn btn-sm btn-primary hidden" data-i18n="downloadUpdateButton">Download</button>
+          <button id="reloadExtBtn" type="button" class="btn btn-sm btn-primary" data-i18n="reloadButton">Reload</button>
+        </div>
       </div>
 
       <!-- 1. Connections -->
@@ -149,16 +152,27 @@
             </span>
           </label>
 
-          <label class="setting-row">
+          <div class="setting-row setting-row-wrap js-setting-row">
             <div class="setting-info">
-              <div class="setting-title" data-i18n="toggleAllowJs">Allow JavaScript</div>
-              <div class="setting-sub" data-i18n="toggleAllowJsDesc">Allow agents to run JavaScript expressions inside permitted tabs.</div>
+              <div class="setting-title" data-i18n="jsModeLabel">Allow JavaScript</div>
+              <div class="setting-sub" data-i18n="jsModeDesc">Let agents run JavaScript expressions inside permitted tabs.</div>
             </div>
-            <span class="switch">
-              <input id="toggleAllowJs" type="checkbox">
-              <span class="switch-track"></span>
-            </span>
-          </label>
+            <div id="jsModePicker" class="theme-segmented" role="group" aria-label="Allow JavaScript">
+              <button type="button" class="theme-seg js-mode-seg" data-js-mode="off" data-i18n="jsModeOff">Off</button>
+              <button type="button" class="theme-seg js-mode-seg" data-js-mode="sites" data-i18n="jsModeSites">Only on these sites</button>
+              <button type="button" class="theme-seg js-mode-seg" data-js-mode="everywhere" data-i18n="jsModeEverywhere">Everywhere</button>
+            </div>
+            <div id="jsSitesPanel" class="js-sites-panel hidden">
+              <p class="setting-sub" data-i18n="jsSitesDesc">Agents may run JavaScript on these hosts and their subdomains (for example, example.com also matches app.example.com).</p>
+              <form id="jsSiteForm" class="inline-form">
+                <input id="jsSiteInput" type="text" autocomplete="off" spellcheck="false"
+                       data-i18n-placeholder="jsSitePlaceholder" placeholder="localhost:3000 or example.com">
+                <button type="submit" class="btn btn-primary" data-i18n="addSiteButton">Add</button>
+              </form>
+              <div id="jsSitesList" class="sites-list"></div>
+              <div id="jsSitesEmpty" class="muted-note hidden" data-i18n="jsSitesEmpty">No JavaScript sites added yet.</div>
+            </div>
+          </div>
 
           <div class="setting-row setting-row-wrap">
             <div class="setting-info">
