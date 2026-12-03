@@ -16,6 +16,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests", "probe"))
 
 import installer_ui as tui  # noqa: E402
+from modules import MODULES  # noqa: E402
 import vt_screen  # noqa: E402
 
 ok = True
@@ -380,9 +381,10 @@ else:
     rc_d, raw_d, txt_d, lines_d, attrs_d = run_pty(["--demo", "--lang", "en"], [b"\x1b[B", b" ", b"\r"])
     joined_d = "\n".join(lines_d)
     before_sim_fail = joined_d.split("Demo: a failing step")[0]
-    check("PTY --demo (down, space, enter): exit 0, 12 of 13 chosen, box, no Traceback, cursor restored",
+    picked_d = f"{len(MODULES) - 1} of {len(MODULES)} chosen"  # every module but the one toggled off
+    check(f"PTY --demo (down, space, enter): exit 0, {picked_d}, box, no Traceback, cursor restored",
           rc_d == 0
-          and "12 of 13 chosen" in joined_d
+          and picked_d in joined_d
           and "Demo: a failing step" in joined_d
           and "╰" in joined_d
           and "Traceback" not in joined_d

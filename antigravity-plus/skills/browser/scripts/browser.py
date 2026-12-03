@@ -90,6 +90,8 @@ HELLO_TIMEOUT = 10.0
 TABS_TIMEOUT = 3.0
 DEFAULT_CALL_TIMEOUT = 30.0
 TCP_PROBE_TIMEOUT = 0.5
+HOST_IPS_TTL = 300.0             # the hostname's addresses are looked up again after 5 minutes
+HOST_LOOKUP_WAIT = 1.0           # the first caller waits this long for that lookup at most
 
 EXIT_OK = 0
 EXIT_ERR = 1
@@ -344,17 +346,49 @@ def is_loopback_ip(ip: str) -> bool:
         return False
 
 
-def local_host_ips() -> Set[str]:
-    """IPs belonging to this computer (loopback, hostname addresses, default-route address)."""
-    ips: Set[str] = {"127.0.0.1", "::1"}
+_host_ips: Set[str] = set()
+_host_ips_at = 0.0  # when the last hostname lookup finished; 0 = never
+_host_lookup: Optional[threading.Thread] = None
+_host_lock = threading.Lock()
+
+
+def _lookup_hostname_ips() -> None:
+    global _host_ips, _host_ips_at
+    ips: Set[str] = set()
     try:
-        host = socket.gethostname()
-        for info in socket.getaddrinfo(host, None):
+        for info in socket.getaddrinfo(socket.gethostname(), None):
             addr = normalize_ip(info[4][0])
             if addr:
                 ips.add(addr)
-    except OSError:
+    except (OSError, UnicodeError):
         pass
+    with _host_lock:
+        _host_ips = ips
+        _host_ips_at = time.time()
+
+
+def hostname_ips(wait: float = HOST_LOOKUP_WAIT) -> Set[str]:
+    """This computer's hostname addresses. The lookup can take seconds (macOS asks mDNS about
+    `<name>.local` and waits out its timeout), so it runs in a background thread and is kept for
+    HOST_IPS_TTL; a stale answer is served while a new one is looked up, and before the first answer
+    a caller waits at most `wait` seconds — the hub's lock and HTTP clients never wait on DNS."""
+    global _host_lookup
+    with _host_lock:
+        if not _host_ips_at or time.time() - _host_ips_at >= HOST_IPS_TTL:
+            if _host_lookup is None or not _host_lookup.is_alive():
+                _host_lookup = threading.Thread(target=_lookup_hostname_ips, name="agp-host-ips", daemon=True)
+                _host_lookup.start()
+        th, ips, known = _host_lookup, set(_host_ips), bool(_host_ips_at)
+    if not known and th is not None and wait > 0:
+        th.join(timeout=wait)
+        with _host_lock:
+            ips = set(_host_ips)
+    return ips
+
+
+def local_host_ips() -> Set[str]:
+    """IPs belonging to this computer (loopback, hostname addresses, default-route address)."""
+    ips: Set[str] = {"127.0.0.1", "::1"} | hostname_ips()
     for probe in ("8.8.8.8", "192.0.2.1"):
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -688,6 +722,7 @@ class BrowserHub:
         self._paired_next: int = paired_data["next_id"]
         self.paired: Dict[str, Dict[str, Any]] = {b["id"]: b for b in paired_data["browsers"]}
         self._save_paired_unlocked()
+        hostname_ips(wait=0)  # start the slow hostname lookup now, before the first remote browser
 
     def _load_paired_unlocked(self) -> Dict[str, Any]:
         raw = _read_json(PAIRED_JSON)
@@ -825,6 +860,7 @@ class BrowserHub:
         ua = str(body.get("ua") or "").strip()
         expected_origin = f"chrome-extension://{extension_id()}"
         auto_pair = (not code) and is_loopback_ip(peer_ip) and (origin == expected_origin)
+        where = "local" if is_local_ip(peer_ip) else "remote"  # before the lock: it may look up this computer's name
 
         with self.lock:
             if not auto_pair:
@@ -863,7 +899,7 @@ class BrowserHub:
                 existing["token_sha256"] = token_sha
                 existing["paired_at"] = now
                 existing["last_ip"] = peer_ip
-                existing["where"] = "local" if is_local_ip(peer_ip) else "remote"
+                existing["where"] = where
                 existing["last_seen"] = now
                 existing["ua"] = ua
             else:
@@ -876,7 +912,7 @@ class BrowserHub:
                     "token_sha256": token_sha,
                     "paired_at": now,
                     "last_ip": peer_ip,
-                    "where": "local" if is_local_ip(peer_ip) else "remote",
+                    "where": where,
                     "last_seen": now,
                     "ua": ua,
                 }

@@ -23,8 +23,9 @@ choice = lambda: json.load(open(CHOICE, encoding="utf-8"))
 
 r = install("--all")
 check("install succeeds", r.returncode == 0 and "Installed Antigravity Plus" in r.stdout, r.stdout + r.stderr)
+visible = lambda d: sorted(n for n in os.listdir(d) if not n.startswith("."))  # Finder's .DS_Store isn't a skill
 check("the plugin is copied", os.path.isfile(os.path.join(DEST, "plugin.json")) and
-      sorted(os.listdir(os.path.join(DEST, "skills"))) == sorted(os.listdir(os.path.join(PLUGIN, "skills"))))
+      visible(os.path.join(DEST, "skills")) == visible(os.path.join(PLUGIN, "skills")))
 check("no caches are copied", not any("__pycache__" in dp for dp, _d, _f in os.walk(DEST)))
 hooks = open(os.path.join(DEST, "hooks.json"), encoding="utf-8").read()
 commands = re.findall(r'"command"\s*:\s*"([^"]+)"', hooks)
@@ -167,10 +168,20 @@ if os.path.exists(missing_ext):
 with open(os.path.join(perm_ext, "manifest.json"), "rb") as held_fh:
     r = install("--modules", "core,browser", "--lang", "en")
     st_after = os.stat(perm_ext)
+
+
+def born(st: os.stat_result) -> object:
+    """When a folder was created: st_birthtime (macOS, Windows on 3.12+), st_ctime on older Windows; Linux has
+    neither in os.stat (there st_ctime changes with every file added or removed), so the inode alone tells."""
+    b = getattr(st, "st_birthtime", None)
+    return b if b is not None else (st.st_ctime_ns if os.name == "nt" else None)
+
+
 check("second install keeps the exact same permanent extension dir in place, drops stale and restores missing files",
-      r.returncode == 0 and st_before.st_ino == st_after.st_ino and st_before.st_ctime_ns == st_after.st_ctime_ns
+      r.returncode == 0 and st_before.st_ino == st_after.st_ino and born(st_before) == born(st_after)
       and not os.path.exists(stale_ext) and os.path.isfile(missing_ext),
-      (r.returncode, st_before.st_ino, st_after.st_ino, os.path.exists(stale_ext), os.path.isfile(missing_ext)))
+      (r.returncode, st_before.st_ino, st_after.st_ino, born(st_before), born(st_after),
+       os.path.exists(stale_ext), os.path.isfile(missing_ext)))
 r = install("--modules", "core", "--lang", "en")
 check("reinstall without browser module keeps the permanent extension folder",
       r.returncode == 0 and os.path.isfile(os.path.join(perm_ext, "manifest.json")), r.stdout[-300:])
