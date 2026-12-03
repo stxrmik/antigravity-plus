@@ -1,0 +1,867 @@
+{
+  "extName": {
+    "message": "Antigravity Plus Browser"
+  },
+  "extDescription": {
+    "message": "Side-panel chat and browser control for Antigravity agents on this computer or over your local network."
+  },
+  "cmdOpenPanel": {
+    "message": "Open Antigravity Plus side panel"
+  },
+  "ctxAskSelection": {
+    "message": "Ask Antigravity about this"
+  },
+  "panelTitle": {
+    "message": "Antigravity Plus"
+  },
+  "optionsTitle": {
+    "message": "Antigravity Plus — Settings"
+  },
+  "optionsSubtitle": {
+    "message": "Browser Extension"
+  },
+  "historyTooltip": {
+    "message": "Conversation history"
+  },
+  "historyHeading": {
+    "message": "Conversations"
+  },
+  "newChatTooltip": {
+    "message": "New chat"
+  },
+  "moreTooltip": {
+    "message": "Menu"
+  },
+  "menuSettings": {
+    "message": "Settings"
+  },
+  "menuDisconnect": {
+    "message": "Disconnect"
+  },
+  "hubBannerDisconnected": {
+    "message": "Not connected to an Antigravity hub."
+  },
+  "findButton": {
+    "message": "Find"
+  },
+  "findingStatus": {
+    "message": "Finding…"
+  },
+  "findResultNone": {
+    "message": "No local hub found on 127.0.0.1:8765–8769."
+  },
+  "findResultFound": {
+    "message": "Found $COUNT$ local hub(s).",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "pairDeviceButton": {
+    "message": "Pair a device"
+  },
+  "emptyHeading": {
+    "message": "Ask Antigravity about this page"
+  },
+  "emptySubheading": {
+    "message": "Inspect errors, summarize content, or let an agent test flows right from Chrome."
+  },
+  "chipCheckErrors": {
+    "message": "Check this page for errors"
+  },
+  "chipSummarize": {
+    "message": "Summarize this page"
+  },
+  "chipFixLayout": {
+    "message": "Fix the layout bug I see here"
+  },
+  "chipTestSignup": {
+    "message": "Test the sign-up form"
+  },
+  "composerPlaceholder": {
+    "message": "Ask Antigravity…"
+  },
+  "attachTooltip": {
+    "message": "Attach context"
+  },
+  "attachScreenshotMenu": {
+    "message": "Attach screenshot of current tab"
+  },
+  "attachSelectionMenu": {
+    "message": "Attach selected text"
+  },
+  "attachedScreenshot": {
+    "message": "Screenshot"
+  },
+  "attachedSelection": {
+    "message": "Selection"
+  },
+  "targetMachineLabel": {
+    "message": "Machine"
+  },
+  "targetEngineLabel": {
+    "message": "Engine"
+  },
+  "targetWorkspaceLabel": {
+    "message": "Workspace"
+  },
+  "noWorkspace": {
+    "message": "Default workspace"
+  },
+  "thisComputer": {
+    "message": "This computer"
+  },
+  "anotherDevice": {
+    "message": "Another device"
+  },
+  "engineAuto": {
+    "message": "Auto"
+  },
+  "engineDesktop": {
+    "message": "Desktop"
+  },
+  "engineCli": {
+    "message": "CLI"
+  },
+  "engineNone": {
+    "message": "Antigravity not detected"
+  },
+  "modelTiersLabel": {
+    "message": "Tiers"
+  },
+  "modelLiveLabel": {
+    "message": "Models"
+  },
+  "tierFast": {
+    "message": "Fast"
+  },
+  "tierStandard": {
+    "message": "Standard"
+  },
+  "tierStrong": {
+    "message": "Strong"
+  },
+  "tierUltra": {
+    "message": "Ultra"
+  },
+  "tierClaude": {
+    "message": "Claude"
+  },
+  "sendTooltip": {
+    "message": "Send"
+  },
+  "copyButton": {
+    "message": "Copy"
+  },
+  "copiedButton": {
+    "message": "Copied"
+  },
+  "noThreads": {
+    "message": "No conversations yet."
+  },
+  "questionCardTitle": {
+    "message": "Antigravity asks"
+  },
+  "waitingApprovalTitle": {
+    "message": "Waiting for approval in Antigravity"
+  },
+  "notifDoneTitle": {
+    "message": "Antigravity finished"
+  },
+  "notifQuestionTitle": {
+    "message": "Antigravity has a question"
+  },
+  "notifApprovalTitle": {
+    "message": "Approval needed in Antigravity"
+  },
+  "notifErrorTitle": {
+    "message": "Antigravity chat error"
+  },
+  "navConnections": {
+    "message": "Connections"
+  },
+  "navPermissions": {
+    "message": "Permissions"
+  },
+  "navShortcuts": {
+    "message": "Shortcuts"
+  },
+  "navOptions": {
+    "message": "Options"
+  },
+  "connectionsDesc": {
+    "message": "Manage local and LAN Antigravity hubs paired with this browser."
+  },
+  "hubsEmpty": {
+    "message": "No hubs paired yet. Click Find to connect to a local hub, or pair a remote hub below."
+  },
+  "pairHeading": {
+    "message": "Pair with a code"
+  },
+  "pairDesc": {
+    "message": "Connect to an Antigravity hub on another computer over your local network."
+  },
+  "hubAddressLabel": {
+    "message": "Hub address"
+  },
+  "hubAddressPlaceholder": {
+    "message": "127.0.0.1:8765 or 192.168.1.10:8765"
+  },
+  "pairCodeLabel": {
+    "message": "6-digit pairing code"
+  },
+  "pairCodePlaceholder": {
+    "message": "123456"
+  },
+  "pairButton": {
+    "message": "Pair"
+  },
+  "pairingStatus": {
+    "message": "Pairing…"
+  },
+  "pairErrorMissing": {
+    "message": "Enter both the hub address and the 6-digit pairing code."
+  },
+  "pairErrorInvalidCode": {
+    "message": "Pairing code must be 6 digits."
+  },
+  "pairErrorFailed": {
+    "message": "Pairing failed: $DETAIL$",
+    "placeholders": {
+      "detail": {
+        "content": "$1"
+      }
+    }
+  },
+  "statusConnected": {
+    "message": "Connected"
+  },
+  "statusConnecting": {
+    "message": "Connecting…"
+  },
+  "statusDisconnected": {
+    "message": "Disconnected"
+  },
+  "statusUnpaired": {
+    "message": "Unpaired"
+  },
+  "reconnectButton": {
+    "message": "Reconnect"
+  },
+  "forgetButton": {
+    "message": "Forget"
+  },
+  "forgetConfirm": {
+    "message": "Click again"
+  },
+  "permissionsDesc": {
+    "message": "Control what Antigravity agents are allowed to inspect and act on."
+  },
+  "toggleAllowed": {
+    "message": "Agents may control this browser"
+  },
+  "toggleAllowedDesc": {
+    "message": "Master switch for all browser automation operations."
+  },
+  "tabAccessLabel": {
+    "message": "Which tabs agents may use"
+  },
+  "tabAccessDesc": {
+    "message": "Keep agents in the Antigravity group, allowed tabs and approved sites, or allow all non-restricted tabs."
+  },
+  "tabAccessAgent": {
+    "message": "Agent tabs, allowed tabs and sites"
+  },
+  "tabAccessAll": {
+    "message": "All tabs"
+  },
+  "toggleAllowChatTab": {
+    "message": "Allow the tab you ask from in the chat"
+  },
+  "toggleAllowChatTabDesc": {
+    "message": "Sending a message from the side panel grants agents access to that tab for this session."
+  },
+  "allowedTabsHeading": {
+    "message": "Allowed tabs"
+  },
+  "allowedTabsDesc": {
+    "message": "Specific tabs you allowed for this browser session. Grants are cleared when a tab closes."
+  },
+  "allowTabButton": {
+    "message": "Allow a tab…"
+  },
+  "pickTabHeading": {
+    "message": "Choose an open tab"
+  },
+  "openTabsEmpty": {
+    "message": "No other open tabs to allow."
+  },
+  "allowedTabsEmpty": {
+    "message": "No specific tabs allowed yet."
+  },
+  "removeTabButton": {
+    "message": "Remove"
+  },
+  "menuAllowTab": {
+    "message": "Let agents use this tab"
+  },
+  "menuAllowTabAllHint": {
+    "message": "All tabs are allowed in Permissions"
+  },
+  "menuAllowTabRestrictedHint": {
+    "message": "Browser and extension pages cannot be allowed"
+  },
+  "toggleAllowJs": {
+    "message": "Allow JavaScript"
+  },
+  "toggleAllowJsDesc": {
+    "message": "Allow agents to run JavaScript expressions inside permitted tabs."
+  },
+  "approvedSitesHeading": {
+    "message": "Your approved sites"
+  },
+  "approvedSitesDesc": {
+    "message": "Agents may also act on your own tabs matching these domains even when restricted to the Antigravity tab group."
+  },
+  "approvedSitePlaceholder": {
+    "message": "localhost:3000 or example.com"
+  },
+  "addSiteButton": {
+    "message": "Add"
+  },
+  "approvedSitesEmpty": {
+    "message": "No approved sites added yet."
+  },
+  "removeButton": {
+    "message": "Remove"
+  },
+  "actionsHeading": {
+    "message": "Recent agent actions"
+  },
+  "actionsDesc": {
+    "message": "Latest browser operations executed by connected Antigravity agents."
+  },
+  "clearActionsButton": {
+    "message": "Clear"
+  },
+  "actionsEmpty": {
+    "message": "No agent actions yet."
+  },
+  "shortcutsDesc": {
+    "message": "Keyboard shortcuts for opening the Antigravity Plus side panel."
+  },
+  "shortcutHint": {
+    "message": "Configure this shortcut in Chrome's extension shortcuts page."
+  },
+  "shortcutNotSet": {
+    "message": "Not set"
+  },
+  "openShortcutsButton": {
+    "message": "Open chrome://extensions/shortcuts"
+  },
+  "copyUrlButton": {
+    "message": "Copy URL"
+  },
+  "shortcutsCopied": {
+    "message": "Copied chrome://extensions/shortcuts — paste it in the address bar."
+  },
+  "optionsDesc": {
+    "message": "Personalize how this browser appears and behaves."
+  },
+  "browserNameLabel": {
+    "message": "This browser's name"
+  },
+  "browserNameDesc": {
+    "message": "Shown in Antigravity so agents and you can tell browsers apart."
+  },
+  "browserNamePlaceholder": {
+    "message": "e.g. Work Laptop Chrome"
+  },
+  "saveNameButton": {
+    "message": "Save"
+  },
+  "savedHint": {
+    "message": "Saved"
+  },
+  "toggleNotifications": {
+    "message": "Task completion notifications"
+  },
+  "toggleNotificationsDesc": {
+    "message": "Show a browser notification when an agent finishes, asks a question, or needs approval."
+  },
+  "themeLabel": {
+    "message": "Theme"
+  },
+  "themeDesc": {
+    "message": "Choose dark, light, or follow your system preference."
+  },
+  "themeSystem": {
+    "message": "System"
+  },
+  "themeDark": {
+    "message": "Dark"
+  },
+  "themeLight": {
+    "message": "Light"
+  },
+  "languageLabel": {
+    "message": "Language"
+  },
+  "languageFollowsChrome": {
+    "message": "Follows Chrome's display language automatically (English / Русский)."
+  },
+  "overlayWorking": {
+    "message": "Antigravity is working here"
+  },
+  "overlayStop": {
+    "message": "Stop"
+  },
+  "overlayPaused": {
+    "message": "Paused"
+  },
+  "overlayResume": {
+    "message": "Resume"
+  },
+  "updateReadyBanner": {
+    "message": "Update ready — press Reload"
+  },
+  "reloadButton": {
+    "message": "Reload"
+  },
+  "openModeLabel": {
+    "message": "Where agents open pages"
+  },
+  "openModeDesc": {
+    "message": "Open agent pages as a tab in the Antigravity group of your current window, or in a dedicated window."
+  },
+  "openModeTab": {
+    "message": "A tab in the current window"
+  },
+  "openModeWindow": {
+    "message": "In a separate window"
+  },
+  "stopTooltip": {
+    "message": "Stop"
+  },
+  "statusStarting": {
+    "message": "Starting the agent…"
+  },
+  "statusThinking": {
+    "message": "Thinking…"
+  },
+  "statusPageRead": {
+    "message": "Looking at the page…"
+  },
+  "statusPageAct": {
+    "message": "Working on the page…"
+  },
+  "statusReadFile": {
+    "message": "Reading $TARGET$…",
+    "placeholders": {
+      "target": {
+        "content": "$1"
+      }
+    }
+  },
+  "statusReadGeneric": {
+    "message": "Reading file…"
+  },
+  "statusEditFile": {
+    "message": "Editing $TARGET$…",
+    "placeholders": {
+      "target": {
+        "content": "$1"
+      }
+    }
+  },
+  "statusEditGeneric": {
+    "message": "Editing file…"
+  },
+  "statusCommand": {
+    "message": "Running a command…"
+  },
+  "statusSearch": {
+    "message": "Searching…"
+  },
+  "statusWeb": {
+    "message": "Searching the web…"
+  },
+  "statusApproval": {
+    "message": "Waiting for approval in Antigravity…"
+  },
+  "statusWorking": {
+    "message": "Working…"
+  },
+  "stepReadFile": {
+    "message": "Read $TARGET$",
+    "placeholders": {
+      "target": {
+        "content": "$1"
+      }
+    }
+  },
+  "stepReadGeneric": {
+    "message": "Read file"
+  },
+  "stepEditFile": {
+    "message": "Edited $TARGET$",
+    "placeholders": {
+      "target": {
+        "content": "$1"
+      }
+    }
+  },
+  "stepEditGeneric": {
+    "message": "Edited file"
+  },
+  "stepViewedPage": {
+    "message": "Viewed the page"
+  },
+  "stepClicked": {
+    "message": "Clicked “$TARGET$”",
+    "placeholders": {
+      "target": {
+        "content": "$1"
+      }
+    }
+  },
+  "stepOpened": {
+    "message": "Opened $TARGET$",
+    "placeholders": {
+      "target": {
+        "content": "$1"
+      }
+    }
+  },
+  "stepActedPage": {
+    "message": "Acted on the page"
+  },
+  "stepRanCommand": {
+    "message": "Ran command"
+  },
+  "stepSearchedQuery": {
+    "message": "Searched “$TARGET$”",
+    "placeholders": {
+      "target": {
+        "content": "$1"
+      }
+    }
+  },
+  "stepSearched": {
+    "message": "Searched"
+  },
+  "stepSearchedWebQuery": {
+    "message": "Searched the web for “$TARGET$”",
+    "placeholders": {
+      "target": {
+        "content": "$1"
+      }
+    }
+  },
+  "stepSearchedWeb": {
+    "message": "Searched the web"
+  },
+  "stepOther": {
+    "message": "Completed step"
+  },
+  "durationSec": {
+    "message": "$SEC$s",
+    "placeholders": {
+      "sec": {
+        "content": "$1"
+      }
+    }
+  },
+  "durationMinSec": {
+    "message": "$MIN$m $SEC$s",
+    "placeholders": {
+      "min": {
+        "content": "$1"
+      },
+      "sec": {
+        "content": "$2"
+      }
+    }
+  },
+  "stepCountOne": {
+    "message": "$COUNT$ step",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "stepCountFew": {
+    "message": "$COUNT$ steps",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "stepCountMany": {
+    "message": "$COUNT$ steps",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "workedFor": {
+    "message": "Worked for $DUR$",
+    "placeholders": {
+      "dur": {
+        "content": "$1"
+      }
+    }
+  },
+  "workspaceThisSite": {
+    "message": "This site · $SITE$",
+    "placeholders": {
+      "site": {
+        "content": "$1"
+      }
+    }
+  },
+  "workspaceProjectsGroup": {
+    "message": "Projects"
+  },
+  "menuClearSite": {
+    "message": "Clear this site's conversations"
+  },
+  "clearSiteConfirmTitle": {
+    "message": "Clear conversations for $SITE$?",
+    "placeholders": {
+      "site": {
+        "content": "$1"
+      }
+    }
+  },
+  "clearSiteConfirmBody": {
+    "message": "This deletes chat threads for $SITE$ and the Antigravity conversations in its site folder. Conversations in your own projects stay in Antigravity.",
+    "placeholders": {
+      "site": {
+        "content": "$1"
+      }
+    }
+  },
+  "clearAllSitesConfirmTitle": {
+    "message": "Clear all site conversations on $HUB$?",
+    "placeholders": {
+      "hub": {
+        "content": "$1"
+      }
+    }
+  },
+  "clearAllSitesConfirmBody": {
+    "message": "This deletes all site chat threads and Antigravity conversations in site folders on $HUB$. Conversations in your own projects stay in Antigravity.",
+    "placeholders": {
+      "hub": {
+        "content": "$1"
+      }
+    }
+  },
+  "cancelButton": {
+    "message": "Cancel"
+  },
+  "clearButton": {
+    "message": "Clear"
+  },
+  "clearAllButton": {
+    "message": "Clear all"
+  },
+  "navSites": {
+    "message": "Sites & conversations"
+  },
+  "sitesSectionDesc": {
+    "message": "Each site gets its own workspace folder for side-panel chats. Clear a site to remove its folder and Antigravity conversations."
+  },
+  "sitesEmpty": {
+    "message": "No site conversations yet"
+  },
+  "sitesHubOffline": {
+    "message": "Hub is offline — sites are unavailable."
+  },
+  "sitesLoading": {
+    "message": "Loading sites…"
+  },
+  "sitesNoHubs": {
+    "message": "No hubs paired yet."
+  },
+  "convCountOne": {
+    "message": "$COUNT$ conversation",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "convCountFew": {
+    "message": "$COUNT$ conversations",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "convCountMany": {
+    "message": "$COUNT$ conversations",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "decimalSep": {
+    "message": "."
+  },
+  "sizeBytes": {
+    "message": "$VAL$ B",
+    "placeholders": {
+      "val": {
+        "content": "$1"
+      }
+    }
+  },
+  "sizeKB": {
+    "message": "$VAL$ KB",
+    "placeholders": {
+      "val": {
+        "content": "$1"
+      }
+    }
+  },
+  "sizeMB": {
+    "message": "$VAL$ MB",
+    "placeholders": {
+      "val": {
+        "content": "$1"
+      }
+    }
+  },
+  "sizeGB": {
+    "message": "$VAL$ GB",
+    "placeholders": {
+      "val": {
+        "content": "$1"
+      }
+    }
+  },
+  "relJustNow": {
+    "message": "just now"
+  },
+  "relMinOne": {
+    "message": "$COUNT$ min ago",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "relMinFew": {
+    "message": "$COUNT$ min ago",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "relMinMany": {
+    "message": "$COUNT$ min ago",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "relHourOne": {
+    "message": "$COUNT$ hour ago",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "relHourFew": {
+    "message": "$COUNT$ hours ago",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "relHourMany": {
+    "message": "$COUNT$ hours ago",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "relDayOne": {
+    "message": "$COUNT$ day ago",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "relDayFew": {
+    "message": "$COUNT$ days ago",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "relDayMany": {
+    "message": "$COUNT$ days ago",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "clearedSummaryOne": {
+    "message": "Removed $COUNT$ conversation · freed $SIZE$",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      },
+      "size": {
+        "content": "$2"
+      }
+    }
+  },
+  "clearedSummaryFew": {
+    "message": "Removed $COUNT$ conversations · freed $SIZE$",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      },
+      "size": {
+        "content": "$2"
+      }
+    }
+  },
+  "clearedSummaryMany": {
+    "message": "Removed $COUNT$ conversations · freed $SIZE$",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      },
+      "size": {
+        "content": "$2"
+      }
+    }
+  },
+  "clearedKept": {
+    "message": "$COUNT$ kept",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "command": "python3",
+  "args": ["../../skills/browser/scripts/browser.py", "hub", "run"],
+  "restart_policy": "always",
+  "display_name": "Antigravity Plus · Browser Hub",
+  "description": "Local and LAN Chrome browser hub for the Antigravity Plus extension.",
+  "has_web_ui": false
+}

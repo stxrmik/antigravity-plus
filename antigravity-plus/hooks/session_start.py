@@ -542,6 +542,54 @@ def ci_section(ws: str) -> List[str]:
         return []
 
 
+def browser_section(spawn_ensure: bool = True) -> List[str]:
+    """Chrome browser hub (skill /browser): spawn `browser.py ensure` detached (< 50 ms) whenever the browser
+    module is installed, and emit one summary line if any browsers are paired."""
+    script = os.path.join(PLUGIN, "skills", "browser", "scripts", "browser.py")
+    if not (os.path.isfile(os.path.join(PLUGIN, "skills", "browser", "SKILL.md")) and os.path.isfile(script)):
+        return []
+    # Start hub detached without blocking SessionStart (even before any browser is paired, so Chrome can auto-discover it)
+    if spawn_ensure and os.environ.get("AGP_BROWSER_NO_ENSURE") != "1":
+        try:
+            kw: dict = {
+                "cwd": os.path.expanduser("~"),
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+                "close_fds": True,
+            }
+            if compat.WINDOWS:
+                kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000
+            else:
+                kw["start_new_session"] = True
+            subprocess.Popen([sys.executable, script, "ensure"], **kw)
+        except OSError:
+            pass
+    paired_path = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-plus", "browser", "paired.json")
+    try:
+        with open(paired_path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return []
+    items = raw.get("browsers") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+    browsers = [b for b in (items or []) if isinstance(b, dict) and b.get("id")]
+    if not browsers:
+        return []
+    parts: List[str] = []
+    for b in sorted(browsers, key=lambda x: str(x.get("id", ""))):
+        bid = str(b.get("id", "?"))
+        name = str(b.get("name") or "Chrome")
+        ip = str(b.get("last_ip") or "")
+        where = b.get("where")  # the hub knows this computer's own LAN addresses; old entries: loopback only
+        is_loc = where == "local" if where in ("local", "remote") else (
+            not ip or ip in ("127.0.0.1", "::1") or ip.startswith("127."))
+        if is_loc:
+            parts.append(f'{bid} local Chrome "{name}"')
+        else:
+            parts.append(f'{bid} remote "{name}" {ip}')
+    return [f"Browsers: {', '.join(parts)} — browser_list/browser_page/browser_act"]
+
+
 def is_subagent(payload: dict) -> bool:
     """A subagent's transcript has no user message: its first step is this hook's own message, while a
     conversation the user started already holds the user's request as step 0 when the hook runs. Antigravity 2.34+
@@ -617,6 +665,7 @@ def _build_with_notices(payload: dict) -> Tuple[str, List[str]]:
         if claude:
             bridge.append(f"\n## Claude Code files in {top or ws}")
             bridge.extend(claude)
+    head.extend(browser_section(spawn_ensure=not sub))
     try:  # updates (skills/update): the daily check runs in a process of its own; a new release is told once a day
         sys.path.insert(0, os.path.join(PLUGIN, "skills", "update", "scripts"))
         import update

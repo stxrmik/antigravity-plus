@@ -33,8 +33,8 @@ MODULES: List[Dict] = [
                   "спланировать, сделать, проверить; несколько агентов в одном проекте не затирают правки друг друга "
                   "(при конфликте версий агент сразу получает компактный diff). Уведомления о Bypass, лимитах и "
                   "обновлениях выводятся плашками в UI без лишнего расхода токенов (`user_markdown`). "
-                  "Встроенный MCP-сервер (`antigravity-plus_tools`) отдаёт 19 типизированных инструментов (`lsp_*`, "
-                  "`ci_*`, `deps_audit`, `ui_check`, `mobile_*`, `memory_search`, `git_state`, `quota`). "
+                  "Встроенный MCP-сервер (`antigravity-plus_tools`) отдаёт 22 типизированных инструмента (`lsp_*`, "
+                  "`ci_*`, `deps_audit`, `ui_check`, `mobile_*`, `browser_*`, `memory_search`, `git_state`, `quota`). "
                   "Команды агентов можно запускать с пониженным приоритетом и ограничить число тяжёлых программ "
                   "одновременно (ffmpeg, blender, xcodebuild…), чтобы они не тормозили вашу работу (/settings). "
                   "Команды: /init (правила проекта в AGENTS.md), /remember, /settings, /doctor, /hooks, /update (новая версия "
@@ -51,8 +51,8 @@ MODULES: List[Dict] = [
                   "Working rules: understand the request, plan, do, verify; several agents on "
                   "one project don't overwrite each other's edits (returning compact diffs on stale-write conflicts). "
                   "Status banners for Bypass, limits, and updates render inline via `user_markdown` with zero extra model tokens. "
-                  "A bundled MCP server (`antigravity-plus_tools`) exposes 19 typed tools (`lsp_*`, `ci_*`, `deps_audit`, "
-                  "`ui_check`, `mobile_*`, `memory_search`, `git_state`, `quota`). Agents' commands can run at a lower "
+                  "A bundled MCP server (`antigravity-plus_tools`) exposes 22 typed tools (`lsp_*`, `ci_*`, `deps_audit`, "
+                  "`ui_check`, `mobile_*`, `browser_*`, `memory_search`, `git_state`, `quota`). Agents' commands can run at a lower "
                   "priority, and the number of heavy programs at once (ffmpeg, blender, xcodebuild…) can be capped, so "
                   "they don't slow your own work (/settings). Commands: /init (project rules in AGENTS.md), "
                   "/remember, /settings, /doctor, /hooks, /update (a new release in one command: once a day the agent tells you "
@@ -280,6 +280,29 @@ MODULES: List[Dict] = [
                   "instead of calling it done because the syntax is fine. Needs Chrome, Chromium, Edge or Brave.",
         },
         "skills": ["ui-check"],
+        "needs": ["browser"],
+    },
+    {
+        "id": "browser",
+        "title": {"ru": "Браузер в локальной сети", "en": "Browser over the LAN"},
+        "summary": {"ru": "управление реальным Chrome на этом компьютере или другом устройстве в LAN",
+                    "en": "drive real Chrome browsers on this computer or other devices on the LAN"},
+        "details": {
+            "ru": "/browser: локальный хаб и расширение Chrome (Manifest V3) дают агентам управлять реальным Chrome "
+                  "на этом компьютере или на другом устройстве в локальной сети — открывать страницы, читать дерево "
+                  "элементов, нажимать, вводить текст, снимать скриншоты, смотреть консоль и сеть. Агент всегда знает, "
+                  "локальный браузер или удалённый (с IP и именем), и автоматически переписывает localhost на IP хаба "
+                  "для удалённого устройства. LAN-режим выключен по умолчанию и включается только пользователем "
+                  "(`browser.py lan on`). Нужен Chrome, Chromium, Edge или Brave.",
+            "en": "/browser: a local hub and Chrome extension (Manifest V3) let agents drive real Chrome browsers on "
+                  "this computer or other devices on the LAN — open pages, read the accessibility tree, click, type, "
+                  "take screenshots, inspect console and network logs. The agent always knows whether a browser is "
+                  "local or remote (with IP and name) and rewrites localhost to the hub's LAN IP for remote devices. "
+                  "LAN mode is off by default and enabled only by the user (`browser.py lan on`). Needs Chrome, "
+                  "Chromium, Edge or Brave.",
+        },
+        "skills": ["browser"],
+        "sidecars": ["browser"],
         "needs": ["browser"],
     },
     {

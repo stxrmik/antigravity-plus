@@ -61,7 +61,10 @@ def write_release(folder, version, extra=None):
 work, bare, src = (os.path.join(SP, n) for n in ("upstream", "remote.git", "source"))
 os.makedirs(work)
 git("init", "-q", cwd=work); git("symbolic-ref", "HEAD", "refs/heads/main", cwd=work)
-write_release(work, "0.21.0", {"antigravity-plus/sidecars/usage/server.mjs": "// v1\n"})
+write_release(work, "0.21.0", {
+    "antigravity-plus/sidecars/usage/server.mjs": "// v1\n",
+    "antigravity-plus/skills/browser/extension/manifest.json": '{"manifest_version": 3, "version": "0.21.0"}\n',
+})
 git("add", "-A", cwd=work); git("commit", "-qm", "Antigravity Plus 0.21.0: The base", cwd=work)
 git("clone", "-q", "--bare", work, bare, cwd=SP)
 git("remote", "add", "origin", bare, cwd=work)
@@ -79,7 +82,9 @@ check("check: nothing new upstream", (code, "Up to date" in out), (0, True))
 release("0.21.0", "Fix a typo in the docs")
 check("a commit without a new version isn't a release", update.check()["available"], False)
 release("0.22.0", "Antigravity Plus 0.22.0: Shiny updates",
-        {"antigravity-plus/sidecars/usage/server.mjs": "// v2\n", "antigravity-plus/skills/newskill/SKILL.md": "new\n"})
+        {"antigravity-plus/sidecars/usage/server.mjs": "// v2\n",
+         "antigravity-plus/skills/newskill/SKILL.md": "new\n",
+         "antigravity-plus/skills/browser/extension/manifest.json": '{"manifest_version": 3, "version": "0.22.0"}\n'})
 found = update.check()
 check("check: the new release is found", (found["available"], found["best"]), (True, "0.22.0"))
 check("…with its notes from the release commit", found["notes"], ["0.22.0: Shiny updates"])
@@ -133,11 +138,26 @@ check("after the update nothing is announced", (update.status()["available"], up
 code, out = cli("run")
 check("run again: nothing to install", (code, "is the latest release" in out), (0, True))
 
+perm_ext = os.path.join(HOME, ".gemini", "antigravity-plus", "browser", "extension")
+os.makedirs(perm_ext, exist_ok=True)
+with open(os.path.join(perm_ext, "manifest.json"), "w", encoding="utf-8") as f:
+    f.write('{"manifest_version": 3, "version": "0.22.0"}\n')
+stale_ext = os.path.join(perm_ext, "stale.js")
+with open(stale_ext, "w", encoding="utf-8") as f:
+    f.write("// stale\n")
+ext_stat_before = os.stat(perm_ext)
 code, out = cli("rollback")
 check("rollback: back to 0.21.0", (code, installed()), (0, "0.21.0"))
+ext_ver_rb = json.load(open(os.path.join(perm_ext, "manifest.json"), encoding="utf-8")).get("version")
+ext_stat_after = os.stat(perm_ext)
+check("rollback re-syncs permanent extension folder in place and drops stale files",
+      (ext_ver_rb, os.path.exists(stale_ext), ext_stat_before.st_ino == ext_stat_after.st_ino),
+      ("0.21.0", False, True))
 check("…the rolled-back release isn't offered again", (update.status()["available"], update.notice()), (False, []))
 code, out = cli("rollback")
 check("rollback again: forward to 0.22.0", (code, installed()), (0, "0.22.0"))
+ext_ver_fwd = json.load(open(os.path.join(perm_ext, "manifest.json"), encoding="utf-8")).get("version")
+check("rollback forward re-syncs permanent extension folder to 0.22.0", ext_ver_fwd, "0.22.0")
 
 # commits of the user's own on main and a new release upstream: no merge on their behalf
 release("0.23.0", "Antigravity Plus 0.23.0: More")

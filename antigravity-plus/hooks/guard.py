@@ -189,6 +189,9 @@ SEGMENT_RULES: List[Tuple[str, "re.Pattern[str]", str]] = [
                                 r"heavy-programs)\s+\S"),
      "изменение ограничений, которые пользователь поставил командам агентов (их приоритет, число тяжёлых программ "
      "одновременно): их меняет только пользователь."),
+    ("browser-lan", re.compile(r"\bbrowser\.py\b.*(?:\blan\s+(?:on|off)\b|(?<!\S)--(?:no-)?lan\b)"
+                               r"|\b(settings|memory)\.py\b.*\b(plugin|config)\b.*\bbrowser-(?:lan|chat)\s+\S", I),
+     "включение или выключение LAN-режима или чата браузерного хаба: это решает только пользователь."),
     ("claude-permissions", re.compile(
         r"\b(claude_task\.py|claude(\.exe|\.cmd)?)\b.*(--dangerously-skip-permissions|"
         r"--permission-mode[=\s]+bypassPermissions|--allow(?:edTools)?[=\s]+[\"']?(?:Bash(?:\(\s*\*\s*\))?[\"']?(?:\s|$)|"
@@ -659,7 +662,7 @@ PIPE_RULES: List[Tuple[str, "re.Pattern[str]", str]] = [
 # DROP TABLE, cloud deletions, publishing, rm -rf of the current folder…) Bypass Mode lets through, and logs.
 SYSTEM_RULES = {"disk-format", "disk-format-win", "system-power", "system-power-win", "security-off", "security-off-win",
                 "sudo", "run-as-admin", "autostart", "kill-all", "fork-bomb", "secrets-read", "agent-tools",
-                "protection-off", "agent-limits", "claude-permissions", "rm-dangerous", "system-files",
+                "protection-off", "agent-limits", "browser-lan", "claude-permissions", "rm-dangerous", "system-files",
                 "protected-file", "agent-settings", "scheduled-sidecar"}
 # The stops that protect only this computer — its system folders and startup files, admin rights, OS settings, the
 # agent's own permissions. Text that runs on another machine or inside a container (runs_elsewhere: `ssh host "sudo
@@ -668,13 +671,13 @@ SYSTEM_RULES = {"disk-format", "disk-format-win", "system-power", "system-power-
 # kill -9 -1, fork bombs, reading private keys and every project-level rule still apply to it. Of check_writes' stops
 # only the recursive chmod/chown of / or a top-level folder stays there.
 LOCAL_RULES = {"system-files", "protected-file", "sudo", "run-as-admin", "autostart", "security-off",
-               "security-off-win", "agent-settings", "agent-tools", "protection-off", "agent-limits",
+               "security-off-win", "agent-settings", "agent-tools", "protection-off", "agent-limits", "browser-lan",
                "claude-permissions", "scheduled-sidecar", "conversation-delete"}
 # The rules on the plugin's own settings scripts read a quoted script path and quoted single words as written:
 # `python3 "<skill_dir>/scripts/settings.py" plugin protect-secrets "off"` is the form SKILL.md suggests, and emptied
 # quotes hid it from them up to 0.28.1. Other quoted text stays data for them too (a commit message about it).
-OWN_SETTINGS_RULES = {"protection-off", "agent-tools", "agent-limits"}
-OWN_QUOTED = re.compile(r"""(["'])([^"'\n]*?\b(?:settings|memory)\.py|[\w.:-]+)\1""")
+OWN_SETTINGS_RULES = {"protection-off", "agent-tools", "agent-limits", "browser-lan"}
+OWN_QUOTED = re.compile(r"""(["'])([^"'\n]*?\b(?:settings|memory|browser)\.py|[\w.:-]+)\1""")
 
 # Programs whose arguments are just text (a commit message or a search pattern can mention `rm -rf /`).
 TEXT_PROGRAMS = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "ack", "git-grep", ":", "true", "test", "["}
@@ -711,6 +714,7 @@ AGENT_CONTROL = re.compile(r"/\.gemini/config/(config\.json|mcp_config\.json|hoo
                            r"|/\.gemini/(?:antigravity(?:-cli|-ide)?|config)/settings\.json$"
                            r"|/\.gemini/antigravity(?:-cli|-ide)?/mcp_config\.json$"
                            r"|/\.gemini/antigravity-plus/(?:settings|lsp)\.json$"
+                           r"|/\.gemini/antigravity-plus/browser(?:/|$)"
                            r"|/\.claude/skills/antigravity/")
 AGENT_CONTROL_DIR = re.compile(r"/\.gemini(/config(/(projects|plugins)(/antigravity-plus)?)?|/antigravity(?:-cli|-ide)?|/antigravity-plus)?/?$"
                                r"|/\.claude/skills/antigravity/?$")  # a whole folder of them (rm -rf, mv, chmod -R)

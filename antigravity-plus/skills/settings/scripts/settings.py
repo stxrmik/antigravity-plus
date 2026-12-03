@@ -144,6 +144,11 @@ def show(ws: str) -> str:
     out.append("\n## Antigravity Plus — `settings.py plugin <key> <value>` (on|off; recent-conversations N; "
                "agent-priority normal|below_normal|idle; heavy-max N; heavy-programs a,b,c|default)")
     out.append("- " + " · ".join(f"{k} {shown(s[v])}" for k, v in PLUGIN_KEYS if v in s))
+    bh = s.get("browserHub") if isinstance(s.get("browserHub"), dict) else {}
+    if bh:
+        out.append(f"- Browser hub: lan {shown(bh.get('lan', False))} · port {bh.get('port', 8765)} · "
+                   f"rewrite-localhost {shown(bh.get('rewriteLocalhost', True))} · "
+                   f"default {bh.get('default') or 'none'}")
     since = conv._project_grant(ws, None)
     out.append(f"- Full access for this project: {'on since ' + since if since else 'off (per conversation only)'}")
     try:  # skills/update: what the daily check found (no network here)

@@ -88,8 +88,17 @@ for win in (True, False):
                       (f"gh.exe pr create --title x --body 'LanguageServerService/UpdatePermissionSettings'", None),
                       (f"echo 'LanguageServerService/DeletePlugin'", None),
                       ("agentapi send-message abc '/bypass'", "agent-settings"),
-                      (f"curl -s -X POST {LSW}/SendUserCascadeMessage -d '{{\"items\":[{{\"text\":\"/bypass\"}}]}}'", "agent-settings")]:
+                      (f"curl -s -X POST {LSW}/SendUserCascadeMessage -d '{{\"items\":[{{\"text\":\"/bypass\"}}]}}'", "agent-settings"),
+                      ("python3 skills/browser/scripts/browser.py lan on", "browser-lan"),
+                      ('py -3 "C:/tools/browser.py" lan off', "browser-lan"),
+                      ("python3 skills/browser/scripts/browser.py list", None),
+                      ("python3 skills/settings/scripts/settings.py plugin browser-lan on", "browser-lan")]:
         check(f"{tag} routes: {cmd[:68]}", verdict(cmd), want)
+    for bpath, want in [("/home/me/.gemini/antigravity-plus/browser/paired.json", "agent-settings"),
+                        ("/home/me/.gemini/antigravity-plus/browser/hub.json", "agent-settings")]:
+        hit = guard.analyze_path(bpath)
+        check(f"{tag} browser path: {bpath}", hit[0] if hit else None, want)
+check("browser-lan stays enforced in Bypass Mode (SYSTEM_RULES)", "browser-lan" in guard.SYSTEM_RULES, True)
 compat.WINDOWS = False
 print("ALL OK" if ok else "FAILURES")
 sys.exit(0 if ok else 1)

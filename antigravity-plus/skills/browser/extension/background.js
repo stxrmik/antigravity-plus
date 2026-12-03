@@ -1,0 +1,2265 @@
+// Antigravity Plus Chrome Extension — MV3 Module Service Worker.
+// Connects to one or more local/LAN hubs via hubs.js, manages Antigravity agent chat
+// via chat.js, enforces user controls / tab-group / approved-site boundaries, and
+// dispatches browser automation ops.
+
+import * as cdp from "./cdp.js";
+import { createChatManager } from "./chat.js";
+import { createHubManager } from "./hubs.js";
+import { parseKeyCombo } from "./keys.js";
+import { mountOrUpdateOverlay, unmountOverlay } from "./overlay.js";
+import {
+  armClickProbe,
+  awaitClickProbe,
+  checkTextPresence,
+  collectSnapshot,
+  domClick,
+  domHover,
+  domKey,
+  domScroll,
+  domType,
+  getViewportCenter,
+  resolveRef,
+  selectOption,
+} from "./page.js";
+import {
+  loadPendingTabs,
+  markPendingTabUsed,
+  planPanelAttach,
+  planPanelClose,
+  serializePendingTabs,
+  shouldUngroupPendingTab,
+} from "./panel_group.js";
+
+const GROUP_TITLE = "Antigravity";
+const ALARM_RECONNECT = "agp-reconnect";
+const CTX_ASK_SELECTION = "agp-ask-selection";
+const PANEL_PORT_NAME = "agp-sidepanel";
+const MAX_ACTIONS = 20;
+const OPEN_TIMEOUT_MS = 20000;
+const OVERLAY_HOLD_MS = 8000;
+const DOM_FALLBACK_NOTE =
+  "the tab is hidden (a background tab, or its window is covered or minimized), so DOM events were used (untrusted); pass focus to bring it to the front if the page ignores them";
+
+const RESTRICTED_PREFIXES = [
+  "chrome://",
+  "chrome-extension://",
+  "chrome-search://",
+  "chrome-untrusted://",
+  "devtools://",
+  "edge://",
+  "moz-extension://",
+  "view-source:",
+  "javascript:",
+];
+
+const WEBSTORE_HOSTS = new Set([
+  "chromewebstore.google.com",
+]);
+
+class OpError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+let state = {
+  browserId: "",
+  name: "",
+  allowed: true,
+  tabAccess: "agent",
+  allowChatTab: true,
+  allowJs: false,
+  openMode: "tab",
+  approvedSites: [],
+  notifications: false,
+  theme: "system",
+  actions: [],
+  agentWindowId: null,
+  lastAgentTabId: null,
+};
+
+let activeOps = 0;
+let cmdQueue = Promise.resolve();
+let panelOpQueue = Promise.resolve();
+let initPromise = null;
+
+// Per-tab session state:
+// - allowedTabs: tabs explicitly granted for this browser session (persisted in chrome.storage.session keyed by tab id)
+// - pausedTabs: user clicked Stop on that tab (persisted in chrome.storage.session)
+// - pendingPanelTabs: tabId -> windowId for tabs provisionally added to the Antigravity group on side-panel activation
+// - openPanels: windowId -> Set<chrome.runtime.Port> of connected side panels
+// - activeOpTabs: tabId -> count of ops currently executing
+// - activeChatTabs: Set<tabId> with a running chat turn
+// - overlayHoldTimers: tabId -> timeout handle for the ~8s post-op glow
+const allowedTabs = new Set();
+const pausedTabs = new Set();
+const pendingPanelTabs = new Map();
+const openPanels = new Map();
+const activeOpTabs = new Map();
+const activeChatTabs = new Set();
+const overlayHoldTimers = new Map();
+const screenshotInFlightTabs = new Set();
+const overlaySyncInFlight = new Map();
+
+function overlayLogoUrl() {
+  try {
+    return chrome.runtime.getURL("icons/logo.svg");
+  } catch (_err) {
+    return "";
+  }
+}
+
+function isTabOverlayActive(tabId) {
+  return (activeOpTabs.get(tabId) || 0) > 0 || activeChatTabs.has(tabId) || overlayHoldTimers.has(tabId);
+}
+
+async function syncTabOverlay(tabId) {
+  if (tabId == null) return;
+  const numId = Number(tabId);
+  if (screenshotInFlightTabs.has(numId)) return;
+  const run = (async () => {
+    let tab;
+    try {
+      tab = await chrome.tabs.get(numId);
+    } catch (_err) {
+      return;
+    }
+    const url = tab.url || tab.pendingUrl || "";
+    if (!url || isRestrictedUrl(url)) return;
+    if (screenshotInFlightTabs.has(numId)) return;
+
+    if (pausedTabs.has(numId)) {
+      await chrome.scripting.executeScript({
+        target: { tabId: numId, allFrames: false },
+        func: mountOrUpdateOverlay,
+        args: [{
+          mode: "paused",
+          label: chrome.i18n.getMessage("overlayPaused") || "Paused",
+          buttonText: chrome.i18n.getMessage("overlayResume") || "Resume",
+          logoUrl: overlayLogoUrl(),
+        }],
+      }).catch(() => {});
+      return;
+    }
+
+    if (isTabOverlayActive(numId)) {
+      await chrome.scripting.executeScript({
+        target: { tabId: numId, allFrames: false },
+        func: mountOrUpdateOverlay,
+        args: [{
+          mode: "working",
+          label: chrome.i18n.getMessage("overlayWorking") || "Antigravity is working here",
+          buttonText: chrome.i18n.getMessage("overlayStop") || "Stop",
+          logoUrl: overlayLogoUrl(),
+        }],
+      }).catch(() => {});
+      return;
+    }
+
+    await chrome.scripting.executeScript({
+      target: { tabId: numId, allFrames: false },
+      func: unmountOverlay,
+      args: [],
+    }).catch(() => {});
+  })();
+  overlaySyncInFlight.set(numId, run);
+  try {
+    await run;
+  } finally {
+    if (overlaySyncInFlight.get(numId) === run) {
+      overlaySyncInFlight.delete(numId);
+    }
+  }
+}
+
+function markTabOpStart(tabId) {
+  if (tabId == null) return;
+  const numId = Number(tabId);
+  if (overlayHoldTimers.has(numId)) {
+    clearTimeout(overlayHoldTimers.get(numId));
+    overlayHoldTimers.delete(numId);
+  }
+  activeOpTabs.set(numId, (activeOpTabs.get(numId) || 0) + 1);
+  syncTabOverlay(numId).catch(() => {});
+}
+
+function markTabOpEnd(tabId) {
+  if (tabId == null) return;
+  const numId = Number(tabId);
+  const next = Math.max(0, (activeOpTabs.get(numId) || 1) - 1);
+  if (next === 0) activeOpTabs.delete(numId);
+  else activeOpTabs.set(numId, next);
+
+  if (overlayHoldTimers.has(numId)) {
+    clearTimeout(overlayHoldTimers.get(numId));
+  }
+  const timer = setTimeout(() => {
+    overlayHoldTimers.delete(numId);
+    syncTabOverlay(numId).catch(() => {});
+  }, OVERLAY_HOLD_MS);
+  overlayHoldTimers.set(numId, timer);
+  syncTabOverlay(numId).catch(() => {});
+}
+
+function getPlatform() {
+  if (navigator.userAgentData && navigator.userAgentData.platform) {
+    return navigator.userAgentData.platform;
+  }
+  const ua = navigator.userAgent || "";
+  if (ua.includes("Windows")) return "Windows";
+  if (ua.includes("Mac OS X")) return "macOS";
+  if (ua.includes("CrOS")) return "ChromeOS";
+  if (ua.includes("Linux")) return "Linux";
+  return "Unknown";
+}
+
+function defaultBrowserName() {
+  return `Chrome (${getPlatform()})`;
+}
+
+function randomBrowserId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function normalizeSiteEntry(raw) {
+  let s = String(raw || "").trim().toLowerCase();
+  if (!s) return "";
+  if (/^https?:\/\//.test(s)) {
+    try {
+      const u = new URL(s);
+      s = u.port ? `${u.hostname}:${u.port}` : u.hostname;
+    } catch (_err) {
+      return "";
+    }
+  } else {
+    s = s.split("/")[0].replace(/^\*\./, "");
+  }
+  if (!s || /\s/.test(s)) return "";
+  return s;
+}
+
+function isApprovedSite(url) {
+  if (!Array.isArray(state.approvedSites) || state.approvedSites.length === 0) return false;
+  let parsed;
+  try {
+    parsed = new URL(String(url || ""));
+  } catch (_err) {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  const hostname = parsed.hostname.toLowerCase();
+  const hostPort = parsed.port ? `${hostname}:${parsed.port}` : hostname;
+
+  for (const raw of state.approvedSites) {
+    const entry = normalizeSiteEntry(raw);
+    if (!entry) continue;
+    if (entry.includes(":")) {
+      if (hostPort === entry) return true;
+    } else if (hostname === entry || hostname.endsWith(`.${entry}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isRestrictedUrl(url) {
+  const raw = String(url || "").trim();
+  if (!raw) return false;
+  const lower = raw.toLowerCase();
+  for (const prefix of RESTRICTED_PREFIXES) {
+    if (lower.startsWith(prefix)) return true;
+  }
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    if (WEBSTORE_HOSTS.has(host)) return true;
+    if (host === "chrome.google.com" && parsed.pathname.startsWith("/webstore")) {
+      return true;
+    }
+  } catch (_err) {
+    // Non-URL strings are not matched here.
+  }
+  return false;
+}
+
+const hubManager = createHubManager({
+  getBrowserInfo: () => ({
+    browserId: state.browserId,
+    name: state.name,
+    ua: navigator.userAgent || "",
+    platform: getPlatform(),
+    version: chrome.runtime.getManifest().version,
+  }),
+  getStateFrame: () => ({
+    type: "state",
+    allowed: Boolean(state.allowed),
+    tab_access: state.tabAccess === "all" ? "all" : "agent",
+    allowed_tabs: Array.from(allowedTabs),
+    all_tabs: state.tabAccess === "all",
+    allow_js: Boolean(state.allowJs),
+    name: state.name,
+  }),
+  onCommand: (_hubId, msg, sendReply) => {
+    if (msg.op === "tabs") {
+      runCommand(msg, sendReply).catch(() => {});
+    } else {
+      cmdQueue = cmdQueue.then(() => runCommand(msg, sendReply)).catch(() => {});
+    }
+  },
+  onChatMessage: (hubId, msg) => {
+    chatManager.handleHubMessage(hubId, msg);
+  },
+  onChange: () => {
+    updateBadge();
+    broadcastState();
+  },
+});
+
+const chatManager = createChatManager({
+  sendToHub: (hubId, obj) => hubManager.sendToHub(hubId, obj),
+  onTabStateChange: (tabId, running) => {
+    if (tabId == null) return;
+    const numId = Number(tabId);
+    if (running) {
+      activeChatTabs.add(numId);
+    } else {
+      activeChatTabs.delete(numId);
+    }
+    syncTabOverlay(numId).catch(() => {});
+  },
+  onUpdate: (payload) => {
+    chrome.runtime.sendMessage({ type: "chatUpdate", ...payload }).catch(() => {
+      // Side panel is not open.
+    });
+  },
+  onNotify: ({ event, title, text }) => {
+    if (!state.notifications) return;
+    if (!chrome.notifications || typeof chrome.notifications.create !== "function") return;
+    let heading = chrome.i18n.getMessage("notifDoneTitle") || "Antigravity finished";
+    if (event === "question") {
+      heading = chrome.i18n.getMessage("notifQuestionTitle") || "Antigravity has a question";
+    } else if (event === "approval") {
+      heading = chrome.i18n.getMessage("notifApprovalTitle") || "Approval needed in Antigravity";
+    } else if (event === "error") {
+      heading = chrome.i18n.getMessage("notifErrorTitle") || "Antigravity chat error";
+    }
+    const body = (text || title || "").slice(0, 180);
+    chrome.notifications.create({
+      type: "basic",
+      iconUrl: chrome.runtime.getURL("icons/icon128.png"),
+      title: heading,
+      message: body || title || "Antigravity Plus",
+    });
+  },
+});
+
+function serializeAllowedTabs() {
+  const out = {};
+  for (const id of allowedTabs) {
+    out[String(id)] = true;
+  }
+  return out;
+}
+
+function loadAllowedTabsFromSession(raw) {
+  allowedTabs.clear();
+  if (!raw) return;
+  if (Array.isArray(raw)) {
+    for (const id of raw) {
+      const n = Number(id);
+      if (Number.isFinite(n)) allowedTabs.add(n);
+    }
+    return;
+  }
+  if (typeof raw === "object") {
+    for (const [k, v] of Object.entries(raw)) {
+      if (!v) continue;
+      const n = Number(k);
+      if (Number.isFinite(n)) allowedTabs.add(n);
+    }
+  }
+}
+
+function tabHostFromUrl(url) {
+  try {
+    const u = new URL(String(url || ""));
+    return u.port ? `${u.hostname}:${u.port}` : u.hostname;
+  } catch (_err) {
+    return "";
+  }
+}
+
+async function loadState() {
+  const stored = await chrome.storage.local.get([
+    "browserId",
+    "name",
+    "allowed",
+    "tabAccess",
+    "onlyGroup",
+    "allowChatTab",
+    "allowJs",
+    "openMode",
+    "approvedSites",
+    "notifications",
+    "theme",
+    "actions",
+  ]);
+  const sessionStored = chrome.storage.session
+    ? await chrome.storage.session.get([
+        "agentWindowId",
+        "lastAgentTabId",
+        "pausedTabs",
+        "allowedTabs",
+        "pendingPanelTabs",
+      ]).catch(() => ({}))
+    : {};
+
+  state.browserId = stored.browserId || randomBrowserId();
+  state.name = stored.name || defaultBrowserName();
+  state.allowed = stored.allowed !== undefined ? Boolean(stored.allowed) : true;
+  let migratedTabAccess = false;
+  if (stored.tabAccess === "all" || stored.tabAccess === "agent") {
+    state.tabAccess = stored.tabAccess;
+  } else if (stored.onlyGroup === false) {
+    state.tabAccess = "all";
+    migratedTabAccess = true;
+  } else {
+    state.tabAccess = "agent";
+    if (stored.onlyGroup !== undefined) migratedTabAccess = true;
+  }
+  state.allowChatTab = stored.allowChatTab !== undefined ? Boolean(stored.allowChatTab) : true;
+  state.allowJs = stored.allowJs !== undefined ? Boolean(stored.allowJs) : false;
+  state.openMode = stored.openMode === "window" ? "window" : "tab";
+  state.approvedSites = Array.isArray(stored.approvedSites)
+    ? stored.approvedSites.map(normalizeSiteEntry).filter(Boolean)
+    : [];
+  state.notifications = stored.notifications !== undefined ? Boolean(stored.notifications) : false;
+  state.theme = stored.theme === "dark" || stored.theme === "light" ? stored.theme : "system";
+  state.actions = Array.isArray(stored.actions) ? stored.actions.slice(0, MAX_ACTIONS) : [];
+  state.agentWindowId = sessionStored.agentWindowId != null ? Number(sessionStored.agentWindowId) : null;
+  state.lastAgentTabId = sessionStored.lastAgentTabId != null ? Number(sessionStored.lastAgentTabId) : null;
+  pausedTabs.clear();
+  if (Array.isArray(sessionStored.pausedTabs)) {
+    for (const id of sessionStored.pausedTabs) {
+      if (id != null) pausedTabs.add(Number(id));
+    }
+  }
+  loadAllowedTabsFromSession(sessionStored.allowedTabs);
+  loadPendingTabs(sessionStored.pendingPanelTabs, pendingPanelTabs);
+
+  await hubManager.loadHubs();
+
+  if (!stored.browserId || !stored.name || migratedTabAccess) {
+    await saveState();
+  }
+}
+
+async function saveSessionState() {
+  if (!chrome.storage.session) return;
+  try {
+    await chrome.storage.session.set({
+      agentWindowId: state.agentWindowId,
+      lastAgentTabId: state.lastAgentTabId,
+      pausedTabs: Array.from(pausedTabs),
+      allowedTabs: serializeAllowedTabs(),
+      pendingPanelTabs: serializePendingTabs(pendingPanelTabs),
+    });
+  } catch (_err) {
+    // Ignore session storage errors.
+  }
+}
+
+async function saveState() {
+  await chrome.storage.local.set({
+    browserId: state.browserId,
+    name: state.name,
+    allowed: state.allowed,
+    tabAccess: state.tabAccess,
+    allowChatTab: state.allowChatTab,
+    allowJs: state.allowJs,
+    openMode: state.openMode,
+    approvedSites: state.approvedSites,
+    notifications: state.notifications,
+    theme: state.theme,
+    actions: state.actions,
+  });
+}
+
+function overallStatus() {
+  if (hubManager.hasConnectedHub()) return "connected";
+  if (hubManager.anyConnecting()) return "connecting";
+  const all = hubManager.publicHubs();
+  if (all.length > 0 && all.every((h) => h.status === "unpaired")) return "unpaired";
+  return "disconnected";
+}
+
+function parseVersionParts(v) {
+  return String(v || "")
+    .split(".")
+    .map((part) => {
+      const m = /^\d+/.exec(part.trim());
+      return m ? Number(m[0]) : 0;
+    });
+}
+
+function isVersionNewer(candidate, current) {
+  if (!candidate || !current) return false;
+  const a = parseVersionParts(candidate);
+  const b = parseVersionParts(current);
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i += 1) {
+    const av = a[i] || 0;
+    const bv = b[i] || 0;
+    if (av !== bv) return av > bv;
+  }
+  return false;
+}
+
+function updateAvailableVersion(hubs) {
+  const current = chrome.runtime.getManifest().version || "";
+  let best = "";
+  for (const h of hubs) {
+    if (h.status !== "connected" || !h.extensionVersion) continue;
+    if (isVersionNewer(h.extensionVersion, current) && (!best || isVersionNewer(h.extensionVersion, best))) {
+      best = h.extensionVersion;
+    }
+  }
+  return best;
+}
+
+function publicState() {
+  const hubs = hubManager.publicHubs();
+  return {
+    hubs,
+    paired: hubs.length > 0,
+    status: overallStatus(),
+    version: chrome.runtime.getManifest().version || "",
+    updateAvailable: updateAvailableVersion(hubs),
+    name: state.name,
+    allowed: state.allowed,
+    tabAccess: state.tabAccess,
+    allowChatTab: state.allowChatTab,
+    allowedTabs: Array.from(allowedTabs),
+    allowJs: state.allowJs,
+    openMode: state.openMode,
+    approvedSites: state.approvedSites,
+    notifications: state.notifications,
+    theme: state.theme,
+    actions: state.actions,
+  };
+}
+
+function broadcastState() {
+  chrome.runtime.sendMessage({ type: "stateUpdate", state: publicState() }).catch(() => {
+    // No UI page is open.
+  });
+}
+
+function updateBadge() {
+  if (activeOps > 0) {
+    chrome.action.setBadgeText({ text: "AG" });
+    chrome.action.setBadgeBackgroundColor({ color: "#4f46e5" });
+    return;
+  }
+  if (hubManager.hasConnectedHub() && state.allowed) {
+    chrome.action.setBadgeText({ text: "●" });
+    chrome.action.setBadgeBackgroundColor({ color: "#10b981" });
+    return;
+  }
+  chrome.action.setBadgeText({ text: "●" });
+  chrome.action.setBadgeBackgroundColor({ color: "#64748b" });
+}
+
+async function recordAction(op, tabId, url, ok, error) {
+  if (op === "tabs") return;
+  const entry = {
+    time: Date.now(),
+    op,
+    tabId: tabId != null ? tabId : null,
+    url: url || "",
+    ok: Boolean(ok),
+    ...(error ? { error: String(error).slice(0, 140) } : {}),
+  };
+  state.actions.unshift(entry);
+  if (state.actions.length > MAX_ACTIONS) {
+    state.actions = state.actions.slice(0, MAX_ACTIONS);
+  }
+  await saveState();
+  broadcastState();
+}
+
+async function getAgentGroupIds() {
+  const groups = await chrome.tabGroups.query({ title: GROUP_TITLE });
+  return new Set(groups.map((g) => g.id));
+}
+
+async function ensureInAntigravityGroup(tab) {
+  const existing = await chrome.tabGroups.query({
+    windowId: tab.windowId,
+    title: GROUP_TITLE,
+  });
+  if (existing.length > 0) {
+    await chrome.tabs.group({ tabIds: [tab.id], groupId: existing[0].id });
+    return existing[0].id;
+  }
+  const groupId = await chrome.tabs.group({
+    tabIds: [tab.id],
+    createProperties: { windowId: tab.windowId },
+  });
+  await chrome.tabGroups.update(groupId, { title: GROUP_TITLE, color: "blue" });
+  return groupId;
+}
+
+function enqueuePanelOp(fn) {
+  panelOpQueue = panelOpQueue.then(fn).catch(() => {});
+  return panelOpQueue;
+}
+
+function hasOpenPanel(windowId) {
+  const ports = openPanels.get(Number(windowId));
+  return Boolean(ports && ports.size > 0);
+}
+
+async function ungroupIfStillPendingInAgentGroup(tabId, agentGroupIds) {
+  try {
+    const tab = await chrome.tabs.get(Number(tabId));
+    if (shouldUngroupPendingTab(tab, agentGroupIds)) {
+      await chrome.tabs.ungroup(tab.id);
+    }
+  } catch (_err) {
+    // Tab may have closed or already been ungrouped.
+  }
+}
+
+async function handlePanelAttach(windowId, explicitTabId = null) {
+  await init();
+  const winId = Number(windowId);
+  if (!Number.isFinite(winId) || !hasOpenPanel(winId)) return;
+
+  let tab = null;
+  if (explicitTabId != null && Number.isFinite(Number(explicitTabId))) {
+    try {
+      const candidate = await chrome.tabs.get(Number(explicitTabId));
+      if (candidate && candidate.windowId === winId) {
+        tab = candidate;
+      }
+    } catch (_err) {
+      tab = null;
+    }
+  }
+  if (!tab) {
+    try {
+      const tabs = await chrome.tabs.query({ active: true, windowId: winId });
+      tab = (tabs && tabs[0]) || null;
+    } catch (_err) {
+      tab = null;
+    }
+  }
+
+  const agentGroupIds = await getAgentGroupIds();
+  const tabInfo = tab
+    ? {
+        id: tab.id,
+        windowId: tab.windowId,
+        groupId: tab.groupId,
+        restricted: isRestrictedUrl(tab.url || tab.pendingUrl || ""),
+      }
+    : null;
+
+  const plan = planPanelAttach(pendingPanelTabs, {
+    windowId: winId,
+    tab: tabInfo,
+    agentGroupIds,
+  });
+
+  let changed = false;
+  if (plan.action === "group" && tab) {
+    try {
+      const gid = await ensureInAntigravityGroup(tab);
+      agentGroupIds.add(gid);
+      pendingPanelTabs.set(tab.id, winId);
+      changed = true;
+    } catch (_err) {
+      // Tab may have closed or be un-groupable (e.g. pinned).
+    }
+  } else if (plan.action === "skip" && tab && pendingPanelTabs.delete(tab.id)) {
+    changed = true;
+  }
+
+  if (plan.ungroupTabIds.length > 0) {
+    for (const oldTabId of plan.ungroupTabIds) {
+      await ungroupIfStillPendingInAgentGroup(oldTabId, agentGroupIds);
+      if (pendingPanelTabs.delete(oldTabId)) {
+        changed = true;
+      }
+    }
+  }
+
+  if (changed) {
+    await saveSessionState();
+  }
+}
+
+async function handlePanelClosed(windowId) {
+  await init();
+  const winId = windowId != null && Number.isFinite(Number(windowId)) ? Number(windowId) : null;
+  if (winId != null && hasOpenPanel(winId)) return;
+  const toLeave = planPanelClose(pendingPanelTabs, winId);
+  if (toLeave.length === 0) return;
+
+  const agentGroupIds = await getAgentGroupIds();
+  let changed = false;
+  for (const tabId of toLeave) {
+    await ungroupIfStillPendingInAgentGroup(tabId, agentGroupIds);
+    if (pendingPanelTabs.delete(tabId)) {
+      changed = true;
+    }
+  }
+  if (changed) {
+    await saveSessionState();
+  }
+}
+
+function markPanelTabUsed(tabId) {
+  const numId = Number(tabId);
+  if (!Number.isFinite(numId)) return;
+  enqueuePanelOp(async () => {
+    await init();
+    if (markPendingTabUsed(pendingPanelTabs, numId)) {
+      await saveSessionState();
+    }
+  });
+}
+
+function isTabAllowedByPolicy(tab, groupIds) {
+  const url = tab.url || tab.pendingUrl || "";
+  if (isRestrictedUrl(url)) return false;
+  if (state.tabAccess === "all") return true;
+  if (groupIds.has(tab.groupId)) return true;
+  if (allowedTabs.has(tab.id)) return true;
+  if (isApprovedSite(url)) return true;
+  return false;
+}
+
+async function ensureTabAllowed(tabId) {
+  let tab;
+  try {
+    tab = await chrome.tabs.get(Number(tabId));
+  } catch (_err) {
+    throw new OpError("no_tab", `Tab ${tabId} does not exist.`);
+  }
+  if (pausedTabs.has(tab.id)) {
+    throw new OpError("not_allowed", "the user paused agents on this tab");
+  }
+  const url = tab.url || tab.pendingUrl || "";
+  if (isRestrictedUrl(url)) {
+    throw new OpError("not_allowed", `Cannot access restricted browser or extension page (${url}).`);
+  }
+  if (state.tabAccess !== "all") {
+    const groupIds = await getAgentGroupIds();
+    if (!groupIds.has(tab.groupId) && !allowedTabs.has(tab.id) && !isApprovedSite(url)) {
+      throw new OpError(
+        "not_allowed",
+        `Tab ${tab.id} is not allowed: the user can allow this tab (side panel … → Let agents use this tab) or all tabs in the extension's Permissions.`,
+      );
+    }
+  }
+  return tab;
+}
+
+async function resolveTargetTab(rawTabId) {
+  if (rawTabId !== undefined && rawTabId !== null && rawTabId !== "") {
+    return ensureTabAllowed(Number(rawTabId));
+  }
+  const groupIds = await getAgentGroupIds();
+  const allTabs = await chrome.tabs.query({});
+  const candidates = allTabs.filter((t) => isTabAllowedByPolicy(t, groupIds));
+  if (candidates.length === 0) {
+    throw new OpError(
+      "no_tab",
+      state.tabAccess !== "all"
+        ? `No accessible tabs in the "${GROUP_TITLE}" tab group, allowed tabs, or approved sites. Open a page first with open, or the user can allow a tab (side panel … → Let agents use this tab) or all tabs in the extension's Permissions.`
+        : "No accessible tabs found.",
+    );
+  }
+  const lastMatch = state.lastAgentTabId != null ? candidates.find((t) => t.id === state.lastAgentTabId) : null;
+  const chosen = lastMatch || candidates.find((t) => t.active) || candidates[candidates.length - 1];
+  if (pausedTabs.has(chosen.id)) {
+    throw new OpError("not_allowed", "the user paused agents on this tab");
+  }
+  return chosen;
+}
+
+async function rememberAgentTab(tabId) {
+  if (tabId == null) return;
+  try {
+    const tab = await chrome.tabs.get(Number(tabId));
+    const groupIds = await getAgentGroupIds();
+    if (groupIds.has(tab.groupId) && state.lastAgentTabId !== tab.id) {
+      state.lastAgentTabId = tab.id;
+      await saveSessionState();
+    }
+  } catch (_err) {
+    // Tab may have closed.
+  }
+}
+
+async function getActiveChatWindowId() {
+  const tabIds = Array.from(activeChatTabs);
+  for (let i = tabIds.length - 1; i >= 0; i -= 1) {
+    try {
+      const tab = await chrome.tabs.get(tabIds[i]);
+      if (!tab || tab.windowId == null) continue;
+      const win = await chrome.windows.get(tab.windowId);
+      if (win && win.id != null && win.type === "normal") {
+        return win.id;
+      }
+    } catch (_err) {
+      // Chat tab or its window may have closed.
+    }
+  }
+  return null;
+}
+
+async function getTargetWindowForTabMode(focus) {
+  const chatWinId = await getActiveChatWindowId();
+  if (chatWinId != null) {
+    return { windowId: chatWinId, created: false, initialTabId: null };
+  }
+  try {
+    const lastWin = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
+    if (lastWin && lastWin.id != null && lastWin.type === "normal") {
+      return { windowId: lastWin.id, created: false, initialTabId: null };
+    }
+  } catch (_err) {
+    // No focused normal window; fall back to querying all normal windows.
+  }
+  try {
+    const wins = await chrome.windows.getAll({ windowTypes: ["normal"] });
+    if (Array.isArray(wins) && wins.length > 0) {
+      const chosen = wins.find((w) => w.focused) || wins.find((w) => w.state !== "minimized") || wins[0];
+      if (chosen && chosen.id != null) {
+        return { windowId: chosen.id, created: false, initialTabId: null };
+      }
+    }
+  } catch (_err) {
+    // Fall through to creating a new normal window.
+  }
+  const win = await chrome.windows.create({
+    url: "about:blank",
+    focused: Boolean(focus),
+    type: "normal",
+  });
+  const initialTabId = win.tabs && win.tabs[0] ? win.tabs[0].id : null;
+  return { windowId: win.id, created: true, initialTabId };
+}
+
+async function getOrCreateAgentWindow(focus) {
+  if (state.agentWindowId != null) {
+    try {
+      const existing = await chrome.windows.get(state.agentWindowId);
+      if (existing && existing.id != null) {
+        if (focus) {
+          await chrome.windows.update(existing.id, {
+            ...(existing.state === "minimized" ? { state: "normal" } : {}),
+            focused: true,
+          });
+        }
+        return { windowId: existing.id, created: false, initialTabId: null };
+      }
+    } catch (_err) {
+      state.agentWindowId = null;
+    }
+  }
+  const win = await chrome.windows.create({
+    url: "about:blank",
+    focused: Boolean(focus),
+    type: "normal",
+  });
+  state.agentWindowId = win.id;
+  await saveSessionState();
+  const initialTabId = win.tabs && win.tabs[0] ? win.tabs[0].id : null;
+  return { windowId: win.id, created: true, initialTabId };
+}
+
+function prepareTabComplete(tabId, { expectNavigation = false, prevUrl = "", timeoutMs = OPEN_TIMEOUT_MS } = {}) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let sawLoading = !expectNavigation;
+    let settleTimer = null;
+
+    const finish = (status) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (settleTimer) clearTimeout(settleTimer);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
+      resolve(status);
+    };
+
+    const onUpdated = (updatedId, info, tab) => {
+      if (updatedId !== tabId) return;
+      if (info.status === "loading") {
+        sawLoading = true;
+        if (settleTimer) {
+          clearTimeout(settleTimer);
+          settleTimer = null;
+        }
+        return;
+      }
+      if (info.url && info.url !== prevUrl && tab && tab.status === "complete") {
+        finish("complete");
+        return;
+      }
+      if (info.status === "complete" && sawLoading) {
+        finish("complete");
+      }
+    };
+
+    const onRemoved = (removedId) => {
+      if (removedId === tabId) {
+        finish("closed");
+      }
+    };
+
+    const timer = setTimeout(() => finish("timeout"), timeoutMs);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onRemoved.addListener(onRemoved);
+
+    if (expectNavigation) {
+      settleTimer = setTimeout(() => {
+        if (settled || sawLoading) return;
+        chrome.tabs.get(tabId).then((t) => {
+          if (t && t.status === "complete") {
+            finish("complete");
+          }
+        }).catch(() => finish("closed"));
+      }, 1500);
+    }
+  });
+}
+
+async function execInTopFrame(tabId, func, args = []) {
+  const results = await chrome.scripting.executeScript({
+    target: { tabId, allFrames: false },
+    func,
+    args,
+  });
+  if (!results || results.length === 0) {
+    throw new OpError("failed", `Could not run page script on tab ${tabId}.`);
+  }
+  return results[0].result;
+}
+
+async function resolveCoordinates(tabId, args) {
+  if (args.ref) {
+    const res = await execInTopFrame(tabId, resolveRef, [args.ref]);
+    if (!res || !res.ok) {
+      throw new OpError("failed", (res && res.error) || `Element "${args.ref}" not found.`);
+    }
+    return { x: res.x, y: res.y };
+  }
+  if (args.x != null && args.y != null) {
+    return { x: Number(args.x), y: Number(args.y) };
+  }
+  throw new OpError("failed", "Either ref or x,y coordinates must be provided.");
+}
+
+async function dispatchOp(op, args, onTabActive = null) {
+  if (!state.allowed) {
+    throw new OpError(
+      "not_allowed",
+      'Agent control is disabled in the Antigravity Plus extension. Enable "Agents may control this browser" in extension settings.',
+    );
+  }
+  const markActive = (tab) => {
+    if (typeof onTabActive === "function" && tab && tab.id != null) {
+      onTabActive(tab.id);
+    }
+  };
+
+  switch (op) {
+    case "tabs": {
+      const groupIds = await getAgentGroupIds();
+      const allTabs = await chrome.tabs.query({});
+      const tabs = [];
+      for (const t of allTabs) {
+        const isAgent = groupIds.has(t.groupId);
+        const url = t.url || t.pendingUrl || "";
+        if (isRestrictedUrl(url)) continue;
+        if (state.tabAccess !== "all" && !isAgent && !allowedTabs.has(t.id) && !isApprovedSite(url)) continue;
+        tabs.push({
+          tabId: t.id,
+          windowId: t.windowId,
+          url,
+          title: t.title || "",
+          active: Boolean(t.active),
+          agent: isAgent,
+        });
+      }
+      return { data: { tabs }, tabId: null, url: "" };
+    }
+
+    case "open": {
+      const targetUrl = String(args.url || "").trim();
+      if (!targetUrl) {
+        throw new OpError("failed", "URL is required for open.");
+      }
+      if (isRestrictedUrl(targetUrl)) {
+        throw new OpError("not_allowed", `Cannot open restricted browser or extension URL (${targetUrl}).`);
+      }
+      const focus = Boolean(args.focus);
+      const background = Boolean(args.background);
+      const hasExplicitTab = args.tabId != null && args.tabId !== "";
+      let tab = null;
+      let prevUrl = "about:blank";
+
+      if (hasExplicitTab) {
+        tab = await ensureTabAllowed(Number(args.tabId));
+        prevUrl = tab.url || "";
+        await cdp.ensureAttached(tab.id);
+      } else if (!args.newTab && state.lastAgentTabId != null) {
+        try {
+          const candidate = await chrome.tabs.get(state.lastAgentTabId);
+          const groupIds = await getAgentGroupIds();
+          const candUrl = (candidate && (candidate.url || candidate.pendingUrl)) || "";
+          if (candidate && groupIds.has(candidate.groupId) && !isRestrictedUrl(candUrl) && !pausedTabs.has(candidate.id)) {
+            await cdp.ensureAttached(candidate.id);
+            tab = candidate;
+            prevUrl = candUrl;
+          }
+        } catch (_err) {
+          tab = null;
+          state.lastAgentTabId = null;
+          await saveSessionState();
+        }
+      }
+
+      if (!tab) {
+        const useSeparateWindow = state.openMode === "window";
+        const winInfo = useSeparateWindow
+          ? await getOrCreateAgentWindow(focus)
+          : await getTargetWindowForTabMode(focus);
+        const makeActive = focus || !background;
+        if (winInfo.created && winInfo.initialTabId != null) {
+          tab = await chrome.tabs.get(winInfo.initialTabId);
+        } else {
+          tab = await chrome.tabs.create({
+            windowId: winInfo.windowId,
+            url: "about:blank",
+            active: makeActive,
+          });
+        }
+        await ensureInAntigravityGroup(tab);
+        await cdp.ensureAttached(tab.id);
+      }
+      markActive(tab);
+
+      const waitNav = prepareTabComplete(tab.id, {
+        expectNavigation: true,
+        prevUrl,
+        timeoutMs: OPEN_TIMEOUT_MS,
+      });
+      const shouldActivate =
+        focus ||
+        (!background && (
+          tab.windowId === state.agentWindowId ||
+          (state.openMode !== "window" && !hasExplicitTab)
+        ));
+      await chrome.tabs.update(tab.id, {
+        url: targetUrl,
+        ...(shouldActivate ? { active: true } : {}),
+      });
+      if (focus && tab.windowId != null) {
+        const win = await chrome.windows.get(tab.windowId);
+        await chrome.windows.update(tab.windowId, {
+          ...(win.state === "minimized" ? { state: "normal" } : {}),
+          focused: true,
+        });
+      }
+      const loadStatus = await waitNav;
+      if (loadStatus === "closed") {
+        throw new OpError("no_tab", `Tab ${tab.id} was closed while loading ${targetUrl}.`);
+      }
+      let finalTab;
+      try {
+        finalTab = await chrome.tabs.get(tab.id);
+      } catch (_err) {
+        throw new OpError("no_tab", `Tab ${tab.id} was closed while loading ${targetUrl}.`);
+      }
+      await rememberAgentTab(finalTab.id);
+      return {
+        data: {
+          tabId: finalTab.id,
+          url: finalTab.url || targetUrl,
+          title: finalTab.title || "",
+          status: loadStatus,
+        },
+        tabId: finalTab.id,
+        url: finalTab.url || targetUrl,
+        title: finalTab.title || "",
+      };
+    }
+
+    case "close": {
+      const tab = await resolveTargetTab(args.tabId);
+      await cdp.detachTab(tab.id);
+      cdp.clearTabData(tab.id);
+      if (state.lastAgentTabId === tab.id) {
+        state.lastAgentTabId = null;
+        await saveSessionState();
+      }
+      await chrome.tabs.remove(tab.id);
+      return {
+        data: { tabId: tab.id, url: tab.url || "", title: tab.title || "", closed: true },
+        tabId: tab.id,
+        url: tab.url || "",
+        title: tab.title || "",
+      };
+    }
+
+    case "activate": {
+      const tab = await resolveTargetTab(args.tabId);
+      await chrome.tabs.update(tab.id, { active: true });
+      if (tab.windowId != null) {
+        const win = await chrome.windows.get(tab.windowId);
+        await chrome.windows.update(tab.windowId, {
+          ...(win.state === "minimized" ? { state: "normal" } : {}),
+          focused: true,
+        });
+      }
+      return {
+        data: { tabId: tab.id, windowId: tab.windowId, url: tab.url || "", title: tab.title || "", active: true },
+        tabId: tab.id,
+        url: tab.url || "",
+        title: tab.title || "",
+      };
+    }
+
+    case "back":
+    case "forward":
+    case "reload": {
+      const tab = await resolveTargetTab(args.tabId);
+      const waitNav = prepareTabComplete(tab.id, {
+        expectNavigation: true,
+        prevUrl: tab.url || "",
+        timeoutMs: 15000,
+      });
+      if (op === "back") await chrome.tabs.goBack(tab.id);
+      else if (op === "forward") await chrome.tabs.goForward(tab.id);
+      else await chrome.tabs.reload(tab.id);
+      const loadStatus = await waitNav;
+      if (loadStatus === "closed") {
+        throw new OpError("no_tab", `Tab ${tab.id} was closed during ${op}.`);
+      }
+      let updated;
+      try {
+        updated = await chrome.tabs.get(tab.id);
+      } catch (_err) {
+        throw new OpError("no_tab", `Tab ${tab.id} was closed during ${op}.`);
+      }
+      return {
+        data: { tabId: updated.id, url: updated.url || "", title: updated.title || "", status: loadStatus },
+        tabId: updated.id,
+        url: updated.url || "",
+        title: updated.title || "",
+      };
+    }
+
+    case "snapshot": {
+      const tab = await resolveTargetTab(args.tabId);
+      await cdp.ensureAttached(tab.id);
+      const data = await execInTopFrame(tab.id, collectSnapshot, [{
+        mode: args.mode === "text" ? "text" : "tree",
+        all: Boolean(args.all),
+        find: args.find || "",
+        maxChars: args.maxChars || 20000,
+      }]);
+      return {
+        data: { tabId: tab.id, ...data },
+        tabId: tab.id,
+        url: data.url || tab.url || "",
+        title: data.title || tab.title || "",
+      };
+    }
+
+    case "screenshot": {
+      const tab = await resolveTargetTab(args.tabId);
+      screenshotInFlightTabs.add(tab.id);
+      let shot;
+      try {
+        const pendingSync = overlaySyncInFlight.get(tab.id);
+        if (pendingSync) await pendingSync.catch(() => {});
+        shot = await cdp.captureScreenshot(tab.id, {
+          full: Boolean(args.full),
+          quality: args.quality || 70,
+          focus: Boolean(args.focus),
+          agentWindowId: state.agentWindowId,
+        });
+      } finally {
+        screenshotInFlightTabs.delete(tab.id);
+      }
+      markActive(tab);
+      return {
+        data: { tabId: tab.id, url: tab.url || "", title: tab.title || "", ...shot },
+        tabId: tab.id,
+        url: tab.url || "",
+        title: tab.title || "",
+      };
+    }
+
+    case "click": {
+      const tab = await resolveTargetTab(args.tabId);
+      const button = args.button === "right" ? "right" : "left";
+      const dbl = Boolean(args.double);
+      const hidden = (await cdp.getVisibilityState(tab.id)) !== "visible";
+
+      if (hidden) {
+        const res = await execInTopFrame(tab.id, domClick, [{
+          ref: args.ref || "",
+          x: args.x,
+          y: args.y,
+          button,
+          double: dbl,
+        }]);
+        if (!res || !res.ok) {
+          throw new OpError("failed", (res && res.error) || "DOM click failed.");
+        }
+        return {
+          data: {
+            tabId: tab.id,
+            url: tab.url || "",
+            title: tab.title || "",
+            x: res.x,
+            y: res.y,
+            input: "dom",
+            note: DOM_FALLBACK_NOTE,
+          },
+          tabId: tab.id,
+          url: tab.url || "",
+          title: tab.title || "",
+        };
+      }
+
+      const { x, y } = await resolveCoordinates(tab.id, args);
+      if (args.ref) {
+        const armed = await execInTopFrame(tab.id, armClickProbe, [args.ref, button]).catch(() => null);
+        await cdp.mouseClick(tab.id, x, y, { button, double: dbl });
+        if (armed && armed.ok) {
+          let probe = { hit: true, covered: false, elRemoved: false, disabled: false };
+          try {
+            probe = await execInTopFrame(tab.id, awaitClickProbe, [300]);
+          } catch (_err) {
+            probe = { hit: true, covered: false, elRemoved: false, disabled: false };
+          }
+          if (probe && !probe.hit && !probe.elRemoved && !probe.disabled) {
+            const fallback = await execInTopFrame(tab.id, domClick, [{
+              ref: args.ref,
+              button,
+              double: dbl,
+            }]);
+            if (!fallback || !fallback.ok) {
+              throw new OpError("failed", (fallback && fallback.error) || "DOM click fallback failed.");
+            }
+            const note = probe.covered
+              ? "element was covered by an overlay at its center, so DOM events were used (untrusted); pass focus or dismiss the overlay if the page ignores them"
+              : DOM_FALLBACK_NOTE;
+            return {
+              data: {
+                tabId: tab.id,
+                url: tab.url || "",
+                title: tab.title || "",
+                x: fallback.x,
+                y: fallback.y,
+                input: "dom",
+                note,
+              },
+              tabId: tab.id,
+              url: tab.url || "",
+              title: tab.title || "",
+            };
+          }
+        }
+      } else {
+        await cdp.mouseClick(tab.id, x, y, { button, double: dbl });
+      }
+      return {
+        data: { tabId: tab.id, url: tab.url || "", title: tab.title || "", x, y, input: "cdp" },
+        tabId: tab.id,
+        url: tab.url || "",
+        title: tab.title || "",
+      };
+    }
+
+    case "hover": {
+      const tab = await resolveTargetTab(args.tabId);
+      const hidden = (await cdp.getVisibilityState(tab.id)) !== "visible";
+      if (hidden) {
+        const res = await execInTopFrame(tab.id, domHover, [{ ref: args.ref || "", x: args.x, y: args.y }]);
+        if (!res || !res.ok) {
+          throw new OpError("failed", (res && res.error) || "DOM hover failed.");
+        }
+        return {
+          data: {
+            tabId: tab.id,
+            url: tab.url || "",
+            title: tab.title || "",
+            x: res.x,
+            y: res.y,
+            input: "dom",
+            note: DOM_FALLBACK_NOTE,
+          },
+          tabId: tab.id,
+          url: tab.url || "",
+          title: tab.title || "",
+        };
+      }
+      const { x, y } = await resolveCoordinates(tab.id, args);
+      await cdp.mouseMove(tab.id, x, y);
+      return {
+        data: { tabId: tab.id, url: tab.url || "", title: tab.title || "", x, y, input: "cdp" },
+        tabId: tab.id,
+        url: tab.url || "",
+        title: tab.title || "",
+      };
+    }
+
+    case "type": {
+      const tab = await resolveTargetTab(args.tabId);
+      const hidden = (await cdp.getVisibilityState(tab.id)) !== "visible";
+      if (hidden) {
+        const res = await execInTopFrame(tab.id, domType, [{
+          ref: args.ref || "",
+          text: args.text ?? "",
+          submit: Boolean(args.submit),
+        }]);
+        if (!res || !res.ok) {
+          throw new OpError("failed", (res && res.error) || "DOM type failed.");
+        }
+        return {
+          data: {
+            tabId: tab.id,
+            url: tab.url || "",
+            title: tab.title || "",
+            typed: res.typed,
+            input: "dom",
+            note: DOM_FALLBACK_NOTE,
+          },
+          tabId: tab.id,
+          url: tab.url || "",
+          title: tab.title || "",
+        };
+      }
+      if (args.ref) {
+        const { x, y } = await resolveCoordinates(tab.id, { ref: args.ref });
+        await cdp.mouseClick(tab.id, x, y, { button: "left", double: false });
+      }
+      await cdp.insertText(tab.id, args.text ?? "");
+      if (args.submit) {
+        await cdp.pressKey(tab.id, "Enter");
+      }
+      return {
+        data: {
+          tabId: tab.id,
+          url: tab.url || "",
+          title: tab.title || "",
+          typed: String(args.text ?? "").length,
+          input: "cdp",
+        },
+        tabId: tab.id,
+        url: tab.url || "",
+        title: tab.title || "",
+      };
+    }
+
+    case "key": {
+      const tab = await resolveTargetTab(args.tabId);
+      const hidden = (await cdp.getVisibilityState(tab.id)) !== "visible";
+      if (hidden) {
+        const parsed = parseKeyCombo(args.keys);
+        const res = await execInTopFrame(tab.id, domKey, [parsed]);
+        if (!res || !res.ok) {
+          throw new OpError("failed", (res && res.error) || "DOM key failed.");
+        }
+        return {
+          data: {
+            tabId: tab.id,
+            url: tab.url || "",
+            title: tab.title || "",
+            keys: String(args.keys || ""),
+            input: "dom",
+            note: DOM_FALLBACK_NOTE,
+          },
+          tabId: tab.id,
+          url: tab.url || "",
+          title: tab.title || "",
+        };
+      }
+      await cdp.pressKey(tab.id, args.keys);
+      return {
+        data: { tabId: tab.id, url: tab.url || "", title: tab.title || "", keys: String(args.keys || ""), input: "cdp" },
+        tabId: tab.id,
+        url: tab.url || "",
+        title: tab.title || "",
+      };
+    }
+
+    case "scroll": {
+      const tab = await resolveTargetTab(args.tabId);
+      const dx = Number(args.dx || 0);
+      const dy = args.dy != null ? Number(args.dy) : (dx === 0 ? 500 : 0);
+      const hidden = (await cdp.getVisibilityState(tab.id)) !== "visible";
+      if (hidden) {
+        const res = await execInTopFrame(tab.id, domScroll, [{ ref: args.ref || "", dx, dy }]);
+        if (!res || !res.ok) {
+          throw new OpError("failed", (res && res.error) || "DOM scroll failed.");
+        }
+        return {
+          data: {
+            tabId: tab.id,
+            url: tab.url || "",
+            title: tab.title || "",
+            dx,
+            dy,
+            input: "dom",
+            note: DOM_FALLBACK_NOTE,
+          },
+          tabId: tab.id,
+          url: tab.url || "",
+          title: tab.title || "",
+        };
+      }
+      let coords;
+      if (args.ref) {
+        coords = await resolveCoordinates(tab.id, { ref: args.ref });
+      } else {
+        coords = await execInTopFrame(tab.id, getViewportCenter, []);
+      }
+      await cdp.mouseWheel(tab.id, coords.x, coords.y, dx, dy);
+      return {
+        data: { tabId: tab.id, url: tab.url || "", title: tab.title || "", dx, dy, input: "cdp" },
+        tabId: tab.id,
+        url: tab.url || "",
+        title: tab.title || "",
+      };
+    }
+
+    case "select": {
+      const tab = await resolveTargetTab(args.tabId);
+      await cdp.ensureAttached(tab.id);
+      const res = await execInTopFrame(tab.id, selectOption, [args.ref, args.value]);
+      if (!res || !res.ok) {
+        throw new OpError("failed", (res && res.error) || "Select failed.");
+      }
+      return {
+        data: { tabId: tab.id, url: tab.url || "", title: tab.title || "", value: res.value, label: res.label },
+        tabId: tab.id,
+        url: tab.url || "",
+        title: tab.title || "",
+      };
+    }
+
+    case "wait": {
+      const tab = await resolveTargetTab(args.tabId);
+      markActive(tab);
+      const timeoutMs = Math.max(100, Math.min(60000, Number(args.timeout || 10000)));
+      if (args.ms != null) {
+        const delay = Math.max(0, Math.min(timeoutMs, Number(args.ms)));
+        await new Promise((r) => setTimeout(r, delay));
+        const cur = await chrome.tabs.get(tab.id).catch(() => tab);
+        return {
+          data: { tabId: cur.id, url: cur.url || "", title: cur.title || "", waitedMs: delay },
+          tabId: cur.id,
+          url: cur.url || "",
+          title: cur.title || "",
+        };
+      }
+      if (args.text != null || args.gone != null) {
+        const wantPresent = args.text != null;
+        const needle = String(wantPresent ? args.text : args.gone);
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() <= deadline) {
+          if (!state.allowed) {
+            throw new OpError(
+              "not_allowed",
+              'Agent control is disabled in the Antigravity Plus extension. Enable "Agents may control this browser" in extension settings.',
+            );
+          }
+          await ensureTabAllowed(tab.id);
+          try {
+            const res = await execInTopFrame(tab.id, checkTextPresence, [needle]);
+            if (Boolean(res && res.present) === wantPresent) {
+              const cur = await chrome.tabs.get(tab.id).catch(() => tab);
+              return {
+                data: { tabId: cur.id, url: cur.url || "", title: cur.title || "", matched: true },
+                tabId: cur.id,
+                url: cur.url || "",
+                title: cur.title || "",
+              };
+            }
+          } catch (_err) {
+            // Page may be navigating; keep polling until deadline.
+          }
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        throw new OpError(
+          "timeout",
+          wantPresent
+            ? `Timed out after ${timeoutMs} ms waiting for text "${needle}".`
+            : `Timed out after ${timeoutMs} ms waiting for text "${needle}" to disappear.`,
+        );
+      }
+      throw new OpError("failed", "wait requires ms, text, or gone.");
+    }
+
+    case "console": {
+      const tab = await resolveTargetTab(args.tabId);
+      await cdp.ensureAttached(tab.id);
+      const entries = cdp.getConsoleEntries(tab.id, {
+        errors: Boolean(args.errors),
+        limit: args.limit || 50,
+      });
+      return {
+        data: { tabId: tab.id, url: tab.url || "", title: tab.title || "", entries },
+        tabId: tab.id,
+        url: tab.url || "",
+        title: tab.title || "",
+      };
+    }
+
+    case "network": {
+      const tab = await resolveTargetTab(args.tabId);
+      await cdp.ensureAttached(tab.id);
+      const entries = cdp.getNetworkEntries(tab.id, {
+        limit: args.limit || 50,
+      });
+      return {
+        data: { tabId: tab.id, url: tab.url || "", title: tab.title || "", entries },
+        tabId: tab.id,
+        url: tab.url || "",
+        title: tab.title || "",
+      };
+    }
+
+    case "eval": {
+      if (!state.allowJs) {
+        throw new OpError(
+          "not_allowed",
+          'JavaScript evaluation is disabled. Enable "Allow JavaScript" in Antigravity Plus settings.',
+        );
+      }
+      const tab = await resolveTargetTab(args.tabId);
+      const data = await cdp.evaluateJs(tab.id, args.expression);
+      return {
+        data: { tabId: tab.id, url: tab.url || "", title: tab.title || "", ...data },
+        tabId: tab.id,
+        url: tab.url || "",
+        title: tab.title || "",
+      };
+    }
+
+    default:
+      throw new OpError("failed", `Unknown operation "${op}".`);
+  }
+}
+
+async function runCommand(msg, sendReply) {
+  const id = msg.id;
+  const op = String(msg.op || "");
+  const args = (msg.args && typeof msg.args === "object") ? msg.args : {};
+
+  activeOps += 1;
+  updateBadge();
+  let tabId = args.tabId != null ? Number(args.tabId) : null;
+  let url = "";
+  const markedTabs = new Set();
+  const onTabActive = (id) => {
+    if (op === "tabs" || op === "close" || id == null) return;
+    const numId = Number(id);
+    markPanelTabUsed(numId);
+    if (!markedTabs.has(numId)) {
+      markedTabs.add(numId);
+      markTabOpStart(numId);
+    }
+  };
+
+  try {
+    const res = await dispatchOp(op, args, onTabActive);
+    tabId = res.tabId;
+    url = res.url;
+    if (op !== "close" && tabId != null) {
+      await rememberAgentTab(tabId);
+      onTabActive(tabId);
+    }
+    sendReply({ type: "result", id, ok: true, data: res.data });
+    await recordAction(op, tabId, url, true);
+  } catch (err) {
+    const code = err instanceof OpError ? err.code : "failed";
+    const message = String(err && err.message ? err.message : err);
+    sendReply({ type: "result", id, ok: false, error: message, code });
+    await recordAction(op, tabId, url, false, message);
+  } finally {
+    for (const id of markedTabs) {
+      markTabOpEnd(id);
+    }
+    activeOps = Math.max(0, activeOps - 1);
+    updateBadge();
+  }
+}
+
+async function enforceGroupDetachment() {
+  if (state.tabAccess === "all") return;
+  const groupIds = await getAgentGroupIds();
+  const attachedIds = await cdp.listAttachedTabIds();
+  for (const tabId of attachedIds) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      const url = tab.url || tab.pendingUrl || "";
+      if (!groupIds.has(tab.groupId) && !allowedTabs.has(tab.id) && !isApprovedSite(url)) {
+        await cdp.detachTab(tabId);
+      }
+    } catch (_err) {
+      cdp.clearTabData(tabId);
+    }
+  }
+}
+
+async function listTabsForAccess() {
+  const allTabs = await chrome.tabs.query({});
+  const groupIds = await getAgentGroupIds();
+  const openIds = new Set(allTabs.map((t) => t.id));
+  let pruned = false;
+  for (const id of Array.from(allowedTabs)) {
+    if (!openIds.has(id)) {
+      allowedTabs.delete(id);
+      pruned = true;
+    }
+  }
+  if (pruned) {
+    await saveSessionState();
+    hubManager.sendStateToAll();
+  }
+
+  const allowedList = [];
+  const openList = [];
+  for (const t of allTabs) {
+    const url = t.url || t.pendingUrl || "";
+    const restricted = isRestrictedUrl(url);
+    const isAllowed = allowedTabs.has(t.id);
+    const info = {
+      tabId: t.id,
+      title: t.title || url || `Tab ${t.id}`,
+      url,
+      host: tabHostFromUrl(url),
+      favIconUrl: t.favIconUrl || "",
+      active: Boolean(t.active),
+      inGroup: groupIds.has(t.groupId),
+      approvedSite: isApprovedSite(url),
+      allowed: isAllowed,
+      restricted,
+    };
+    if (isAllowed) {
+      allowedList.push(info);
+    } else if (!restricted) {
+      openList.push(info);
+    }
+  }
+  return { allowedTabs: allowedList, openTabs: openList };
+}
+
+async function getActiveTabContext({ includeSelection = false } = {}) {
+  const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const tab = tabs && tabs[0];
+  if (!tab) return null;
+  const url = tab.url || tab.pendingUrl || "";
+  const groupIds = await getAgentGroupIds();
+  const restricted = isRestrictedUrl(url);
+  const inGroup = groupIds.has(tab.groupId);
+  const approvedSite = isApprovedSite(url);
+  const tabAllowed = allowedTabs.has(tab.id);
+  const ctx = {
+    tabId: tab.id,
+    url,
+    title: tab.title || "",
+    restricted,
+    inGroup,
+    approvedSite,
+    tabAllowed,
+    canAccess: Boolean(
+      state.allowed && !restricted && !pausedTabs.has(tab.id) &&
+      (state.tabAccess === "all" || inGroup || tabAllowed || approvedSite),
+    ),
+  };
+  if (includeSelection && !restricted) {
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId: tab.id, allFrames: false },
+        func: () => String(window.getSelection ? window.getSelection() : "").trim().slice(0, 4096),
+      });
+      if (results && results[0] && results[0].result) {
+        ctx.selection = String(results[0].result);
+      }
+    } catch (_err) {
+      // Ignore pages where script injection is not permitted.
+    }
+  }
+  return ctx;
+}
+
+function setupSidePanelAndMenus() {
+  if (chrome.sidePanel && typeof chrome.sidePanel.setPanelBehavior === "function") {
+    chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  }
+  if (chrome.contextMenus && typeof chrome.contextMenus.removeAll === "function") {
+    chrome.contextMenus.removeAll(() => {
+      chrome.contextMenus.create({
+        id: CTX_ASK_SELECTION,
+        title: chrome.i18n.getMessage("ctxAskSelection") || "Ask Antigravity about this",
+        contexts: ["selection"],
+      });
+    });
+  }
+}
+
+if (chrome.contextMenus && chrome.contextMenus.onClicked) {
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
+    if (info.menuItemId !== CTX_ASK_SELECTION || !tab) return;
+    const payload = {
+      selection: String(info.selectionText || "").trim().slice(0, 4096),
+      tabId: tab.id,
+      url: tab.url || "",
+      title: tab.title || "",
+      ts: Date.now(),
+    };
+    if (chrome.storage.session) {
+      chrome.storage.session.set({ pendingSelection: payload }).catch(() => {});
+    }
+    chrome.runtime.sendMessage({ type: "attachSelection", ...payload }).catch(() => {});
+    if (chrome.sidePanel && typeof chrome.sidePanel.open === "function" && tab.windowId != null) {
+      chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+    }
+  });
+}
+
+if (chrome.commands && chrome.commands.onCommand) {
+  chrome.commands.onCommand.addListener(async (command) => {
+    if (command !== "open-side-panel") return;
+    if (!chrome.sidePanel || typeof chrome.sidePanel.open !== "function") return;
+    try {
+      const win = await chrome.windows.getLastFocused();
+      if (win && win.id != null) {
+        await chrome.sidePanel.open({ windowId: win.id });
+      }
+    } catch (_err) {
+      // Ignore if no focused window.
+    }
+  });
+}
+
+if (chrome.runtime && chrome.runtime.onConnect) {
+  chrome.runtime.onConnect.addListener((port) => {
+    if (!port || port.name !== PANEL_PORT_NAME) return;
+    let portWindowId = null;
+
+    port.onMessage.addListener((msg) => {
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type !== "panelAttach" && msg.type !== "panelTab") return;
+      const winId = msg.windowId != null ? Number(msg.windowId) : NaN;
+      if (!Number.isFinite(winId)) return;
+
+      if (portWindowId != null && portWindowId !== winId) {
+        const prevSet = openPanels.get(portWindowId);
+        if (prevSet) {
+          prevSet.delete(port);
+          if (prevSet.size === 0) openPanels.delete(portWindowId);
+        }
+      }
+      portWindowId = winId;
+      let set = openPanels.get(winId);
+      if (!set) {
+        set = new Set();
+        openPanels.set(winId, set);
+      }
+      set.add(port);
+
+      const explicitTabId = msg.tabId != null ? Number(msg.tabId) : null;
+      enqueuePanelOp(() => handlePanelAttach(winId, explicitTabId));
+    });
+
+    port.onDisconnect.addListener(() => {
+      if (portWindowId == null) return;
+      const winId = portWindowId;
+      portWindowId = null;
+      const set = openPanels.get(winId);
+      if (set) {
+        set.delete(port);
+        if (set.size === 0) {
+          openPanels.delete(winId);
+        }
+      }
+      if (!hasOpenPanel(winId)) {
+        enqueuePanelOp(() => handlePanelClosed(winId));
+      }
+    });
+  });
+}
+
+if (chrome.sidePanel && chrome.sidePanel.onClosed && typeof chrome.sidePanel.onClosed.addListener === "function") {
+  chrome.sidePanel.onClosed.addListener((info) => {
+    const winId = info && info.windowId != null ? Number(info.windowId) : null;
+    enqueuePanelOp(() => handlePanelClosed(winId));
+  });
+}
+
+if (chrome.tabs && chrome.tabs.onActivated) {
+  chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+    if (windowId == null) return;
+    enqueuePanelOp(async () => {
+      await init();
+      if (hasOpenPanel(windowId)) {
+        await handlePanelAttach(windowId, tabId);
+      } else if (planPanelClose(pendingPanelTabs, windowId).length > 0) {
+        await handlePanelClosed(windowId);
+      }
+    });
+  });
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  (async () => {
+    await init();
+    if (!msg || typeof msg !== "object") {
+      sendResponse({ ok: false, error: "Invalid message" });
+      return;
+    }
+
+    if (msg.type === "overlayPause") {
+      const tabId = sender && sender.tab && sender.tab.id != null ? Number(sender.tab.id) : null;
+      if (tabId != null) {
+        pausedTabs.add(tabId);
+        if (overlayHoldTimers.has(tabId)) {
+          clearTimeout(overlayHoldTimers.get(tabId));
+          overlayHoldTimers.delete(tabId);
+        }
+        await saveSessionState();
+        chatManager.cancelByTab(tabId);
+        await syncTabOverlay(tabId);
+      }
+      sendResponse({ ok: true });
+      return;
+    }
+
+    if (msg.type === "overlayResume") {
+      const tabId = sender && sender.tab && sender.tab.id != null ? Number(sender.tab.id) : null;
+      if (tabId != null) {
+        pausedTabs.delete(tabId);
+        await saveSessionState();
+        await syncTabOverlay(tabId);
+      }
+      sendResponse({ ok: true });
+      return;
+    }
+
+    if (msg.type === "getState") {
+      sendResponse({ ok: true, state: publicState() });
+      return;
+    }
+
+    if (msg.type === "pair") {
+      const res = await hubManager.pairHub({
+        address: msg.address || msg.hubAddr,
+        code: msg.code,
+        name: msg.name,
+      });
+      if (res.ok && res.browserName && res.browserName !== state.name) {
+        state.name = res.browserName;
+        await saveState();
+      }
+      sendResponse({ ...res, state: publicState() });
+      return;
+    }
+
+    if (msg.type === "findHubs") {
+      const res = await hubManager.discoverLocalHubs();
+      sendResponse({ ...res, state: publicState() });
+      return;
+    }
+
+    if (msg.type === "forget") {
+      const res = await hubManager.forgetHub(msg.hubId);
+      if (!hubManager.hasConnectedHub()) {
+        await cdp.detachAll();
+      }
+      sendResponse({ ...res, state: publicState() });
+      return;
+    }
+
+    if (msg.type === "reconnect") {
+      if (msg.hubId) {
+        hubManager.reconnectHub(msg.hubId);
+      } else {
+        hubManager.reconnectAll();
+      }
+      sendResponse({ ok: true, state: publicState() });
+      return;
+    }
+
+    if (msg.type === "disconnect") {
+      if (msg.hubId) {
+        hubManager.disconnectHub(msg.hubId);
+      } else {
+        hubManager.disconnectAll();
+      }
+      if (!hubManager.hasConnectedHub()) {
+        await cdp.detachAll();
+      }
+      sendResponse({ ok: true, state: publicState() });
+      return;
+    }
+
+    if (msg.type === "updateSettings") {
+      if (msg.allowed !== undefined) state.allowed = Boolean(msg.allowed);
+      if (msg.tabAccess === "all" || msg.tabAccess === "agent") {
+        state.tabAccess = msg.tabAccess;
+      } else if (msg.onlyGroup !== undefined) {
+        state.tabAccess = msg.onlyGroup ? "agent" : "all";
+      }
+      if (msg.allowChatTab !== undefined) state.allowChatTab = Boolean(msg.allowChatTab);
+      if (msg.allowJs !== undefined) state.allowJs = Boolean(msg.allowJs);
+      if (msg.openMode === "tab" || msg.openMode === "window") {
+        state.openMode = msg.openMode;
+      }
+      if (msg.notifications !== undefined) state.notifications = Boolean(msg.notifications);
+      if (msg.theme === "system" || msg.theme === "dark" || msg.theme === "light") {
+        state.theme = msg.theme;
+      }
+      if (Array.isArray(msg.approvedSites)) {
+        const unique = [];
+        const seen = new Set();
+        for (const raw of msg.approvedSites) {
+          const norm = normalizeSiteEntry(raw);
+          if (norm && !seen.has(norm)) {
+            seen.add(norm);
+            unique.push(norm);
+          }
+        }
+        state.approvedSites = unique;
+      }
+      if (msg.name !== undefined && String(msg.name).trim()) {
+        state.name = String(msg.name).trim();
+      }
+      await saveState();
+      if (!state.allowed) {
+        await cdp.detachAll();
+      } else if (state.tabAccess !== "all") {
+        await enforceGroupDetachment();
+      }
+      hubManager.sendStateToAll();
+      updateBadge();
+      broadcastState();
+      sendResponse({ ok: true, state: publicState() });
+      return;
+    }
+
+    if (msg.type === "setTabAllowed") {
+      const tabId = msg.tabId != null ? Number(msg.tabId) : NaN;
+      if (!Number.isFinite(tabId)) {
+        sendResponse({ ok: false, error: "Invalid tabId" });
+        return;
+      }
+      const wantAllowed = Boolean(msg.allowed);
+      if (wantAllowed) {
+        let tab;
+        try {
+          tab = await chrome.tabs.get(tabId);
+        } catch (_err) {
+          sendResponse({ ok: false, error: `Tab ${tabId} does not exist.` });
+          return;
+        }
+        const url = tab.url || tab.pendingUrl || "";
+        if (isRestrictedUrl(url)) {
+          sendResponse({ ok: false, error: `Cannot allow restricted page (${url}).` });
+          return;
+        }
+        allowedTabs.add(tabId);
+      } else {
+        allowedTabs.delete(tabId);
+        await enforceGroupDetachment();
+      }
+      await saveSessionState();
+      hubManager.sendStateToAll();
+      broadcastState();
+      sendResponse({ ok: true, allowed: allowedTabs.has(tabId), state: publicState() });
+      return;
+    }
+
+    if (msg.type === "listTabsForAccess") {
+      const data = await listTabsForAccess();
+      sendResponse({ ok: true, ...data, state: publicState() });
+      return;
+    }
+
+    if (msg.type === "clearActions") {
+      state.actions = [];
+      await saveState();
+      broadcastState();
+      sendResponse({ ok: true, state: publicState() });
+      return;
+    }
+
+    if (msg.type === "openConnect") {
+      const addr = String(msg.hubAddr || "").trim();
+      const targetUrl = chrome.runtime.getURL(
+        addr ? `options.html?pair=${encodeURIComponent(addr)}` : "options.html",
+      );
+      await chrome.tabs.create({ url: targetUrl });
+      sendResponse({ ok: true });
+      return;
+    }
+
+    if (msg.type === "openOptions") {
+      const section = msg.section ? `#${encodeURIComponent(msg.section)}` : "";
+      const targetUrl = chrome.runtime.getURL(`options.html${section}`);
+      await chrome.tabs.create({ url: targetUrl });
+      sendResponse({ ok: true });
+      return;
+    }
+
+    if (msg.type === "getActiveTabContext") {
+      const ctx = await getActiveTabContext({ includeSelection: Boolean(msg.includeSelection) });
+      sendResponse({ ok: true, context: ctx });
+      return;
+    }
+
+    if (msg.type === "consumePendingSelection") {
+      let pending = null;
+      if (chrome.storage.session) {
+        const res = await chrome.storage.session.get(["pendingSelection"]).catch(() => ({}));
+        pending = res.pendingSelection || null;
+        if (pending) {
+          await chrome.storage.session.remove(["pendingSelection"]).catch(() => {});
+        }
+      }
+      sendResponse({ ok: true, pending });
+      return;
+    }
+
+    if (msg.type === "chatState") {
+      sendResponse({ ok: true, snapshot: chatManager.getSnapshot(msg.hubId || "") });
+      return;
+    }
+
+    if (msg.type === "chatMeta") {
+      const sent = chatManager.requestMeta(msg.hubId);
+      sendResponse({ ok: sent });
+      return;
+    }
+
+    if (msg.type === "chatThreads") {
+      const sent = chatManager.requestThreads(msg.hubId);
+      sendResponse({ ok: sent });
+      return;
+    }
+
+    if (msg.type === "chatHistory") {
+      const sent = chatManager.requestHistory(msg.hubId, msg.thread);
+      sendResponse({ ok: sent });
+      return;
+    }
+
+    if (msg.type === "chatSend") {
+      const ctx = msg.context && typeof msg.context === "object" ? { ...msg.context } : null;
+      if (ctx && ctx.tabId != null) {
+        const tabId = Number(ctx.tabId);
+        const url = String(ctx.url || "");
+        if (Number.isFinite(tabId)) {
+          markPanelTabUsed(tabId);
+        }
+        if (state.allowChatTab && Number.isFinite(tabId) && !isRestrictedUrl(url)) {
+          if (!allowedTabs.has(tabId)) {
+            allowedTabs.add(tabId);
+            await saveSessionState();
+            hubManager.sendStateToAll();
+            broadcastState();
+          }
+        }
+        let tabAccessible = false;
+        if (state.allowed && Number.isFinite(tabId) && !pausedTabs.has(tabId) && !isRestrictedUrl(url)) {
+          if (state.tabAccess === "all" || allowedTabs.has(tabId) || isApprovedSite(url)) {
+            tabAccessible = true;
+          } else {
+            try {
+              const tab = await chrome.tabs.get(tabId);
+              const groupIds = await getAgentGroupIds();
+              if (groupIds.has(tab.groupId)) tabAccessible = true;
+            } catch (_err) {
+              // Tab may have closed.
+            }
+          }
+        }
+        ctx.tabAllowed = tabAccessible;
+      }
+      const res = chatManager.sendMessage(msg.hubId, {
+        thread: msg.thread || null,
+        text: msg.text,
+        workspace: msg.workspace || "",
+        model: msg.model || "",
+        via: msg.via || "auto",
+        context: ctx,
+      });
+      sendResponse(res);
+      return;
+    }
+
+    if (msg.type === "chatCancel") {
+      const sent = chatManager.cancelTurn(msg.hubId, msg.thread);
+      sendResponse({ ok: sent });
+      return;
+    }
+
+    if (msg.type === "chatSites") {
+      const sent = chatManager.requestSites(msg.hubId);
+      sendResponse({ ok: sent });
+      return;
+    }
+
+    if (msg.type === "chatClearSite") {
+      const sent = chatManager.clearSite(msg.hubId, msg.site);
+      sendResponse({ ok: sent });
+      return;
+    }
+
+    if (msg.type === "chatClearSites") {
+      const sent = chatManager.clearSites(msg.hubId);
+      sendResponse({ ok: sent });
+      return;
+    }
+
+    sendResponse({ ok: false, error: "Unknown message type" });
+  })().catch((err) => {
+    sendResponse({ ok: false, error: String(err && err.message ? err.message : err) });
+  });
+  return true;
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  init().then(() => {
+    cdp.clearTabData(tabId);
+    activeOpTabs.delete(tabId);
+    activeChatTabs.delete(tabId);
+    if (overlayHoldTimers.has(tabId)) {
+      clearTimeout(overlayHoldTimers.get(tabId));
+      overlayHoldTimers.delete(tabId);
+    }
+    let sessionChanged = false;
+    let accessChanged = false;
+    if (allowedTabs.delete(tabId)) {
+      sessionChanged = true;
+      accessChanged = true;
+    }
+    if (pausedTabs.delete(tabId)) {
+      sessionChanged = true;
+    }
+    if (pendingPanelTabs.delete(tabId)) {
+      sessionChanged = true;
+    }
+    if (state.lastAgentTabId === tabId) {
+      state.lastAgentTabId = null;
+      sessionChanged = true;
+    }
+    if (sessionChanged) {
+      return saveSessionState().then(() => {
+        if (accessChanged) {
+          hubManager.sendStateToAll();
+          broadcastState();
+        }
+      });
+    }
+  }).catch(() => {});
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.groupId !== undefined || changeInfo.url !== undefined) {
+    init().then(() => {
+      if (state.tabAccess !== "all") {
+        return enforceGroupDetachment();
+      }
+    }).catch(() => {});
+  }
+  if (changeInfo.status === "complete") {
+    init().then(() => {
+      if (pausedTabs.has(tabId) || isTabOverlayActive(tabId)) {
+        return syncTabOverlay(tabId);
+      }
+    }).catch(() => {});
+  }
+});
+
+chrome.windows.onRemoved.addListener((windowId) => {
+  openPanels.delete(windowId);
+  init().then(() => {
+    let changed = false;
+    if (state.agentWindowId === windowId) {
+      state.agentWindowId = null;
+      changed = true;
+    }
+    for (const tabId of planPanelClose(pendingPanelTabs, windowId)) {
+      if (pendingPanelTabs.delete(tabId)) {
+        changed = true;
+      }
+    }
+    if (changed) {
+      return saveSessionState();
+    }
+  }).catch(() => {});
+});
+
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name !== ALARM_RECONNECT) return;
+  await init();
+  hubManager.ensureConnectedAll();
+  if (!hubManager.hasLocalHub()) {
+    await hubManager.discoverLocalHubs();
+  }
+});
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.alarms.create(ALARM_RECONNECT, { periodInMinutes: 0.5 });
+  setupSidePanelAndMenus();
+  init().catch(() => {});
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  chrome.alarms.create(ALARM_RECONNECT, { periodInMinutes: 0.5 });
+  setupSidePanelAndMenus();
+  init().catch(() => {});
+});
+
+function init() {
+  if (initPromise) return initPromise;
+  initPromise = (async () => {
+    cdp.initDebuggerListeners();
+    await loadState();
+    setupSidePanelAndMenus();
+    chrome.alarms.create(ALARM_RECONNECT, { periodInMinutes: 0.5 });
+    updateBadge();
+    hubManager.ensureConnectedAll();
+    if (!hubManager.hasLocalHub()) {
+      hubManager.discoverLocalHubs().catch(() => {});
+    }
+  })().catch((err) => {
+    initPromise = null;
+    throw err;
+  });
+  return initPromise;
+}
+
+init().catch(() => {});

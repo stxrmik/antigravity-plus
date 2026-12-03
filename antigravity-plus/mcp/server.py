@@ -14,6 +14,7 @@ models break the quoting of paths with spaces. Antigravity starts this server fr
   deps_audit                                                                  skills/deps/scripts/deps.py
   ui_check                                                                    skills/ui-check/scripts/ui_check.py
   mobile_ui, mobile_act                                                       skills/mobile/scripts/mobile.py
+  browser_list, browser_page, browser_act                                     skills/browser/scripts/browser.py
 
 Each tool runs the script as a subprocess (the scripts are found next to this file, so the installed copy works the
 same as the repository) and returns its text output: a long one keeps its start and its end, stderr's end always,
@@ -31,6 +32,7 @@ Stdlib only, Python 3.8+, macOS / Linux / Windows.
 """
 from __future__ import annotations
 
+import base64
 import calendar
 import json
 import math
@@ -60,6 +62,7 @@ SCRIPTS = {
     "deps": os.path.join(PLUGIN, "skills", "deps", "scripts", "deps.py"),
     "ui_check": os.path.join(PLUGIN, "skills", "ui-check", "scripts", "ui_check.py"),
     "mobile": os.path.join(PLUGIN, "skills", "mobile", "scripts", "mobile.py"),
+    "browser": os.path.join(PLUGIN, "skills", "browser", "scripts", "browser.py"),
 }
 SERVICE = "exa.language_server_pb.LanguageServerService"
 MAX_OUT = 60000          # characters of a tool's output handed back to the agent
@@ -854,6 +857,174 @@ def t_mobile_act(args: dict) -> Tuple[int, str]:
     return run_script("mobile", argv, ws, timeout)
 
 
+def _browser_run(argv: List[str], timeout: float = 45.0) -> Tuple[int, Any]:
+    """Ensure the browser hub is up, then run browser.py with --json."""
+    ec, eout = run_script("browser", ["ensure"], os.getcwd(), min(15.0, timeout))
+    if ec != 0:
+        return ec, eout
+    return run_script("browser", [*argv, "--json"], os.getcwd(), timeout, json_out=True)
+
+
+def t_browser_list(args: dict) -> Tuple[int, Any]:
+    return _browser_run(["list"], 20.0)
+
+
+def t_browser_page(args: dict) -> Tuple[int, Any]:
+    action = _str(args, "action", True)
+    if action not in ("tree", "text", "find", "shot", "console", "network", "tabs"):
+        raise ToolError("`action` must be one of: tree, text, find, shot, console, network, tabs")
+    argv = ["page"]
+    br = _str(args, "browser")
+    if br:
+        argv += ["--browser", br]
+    tab = _int(args, "tab", 0, 2**31 - 1)
+    if tab is not None:
+        argv += ["--tab", str(tab)]
+    to = _num(args, "timeout", 1, 120)
+    if to is not None:
+        argv += ["--timeout", f"{to:g}"]
+    if action == "tree":
+        argv.append("--tree")
+        if _bool(args, "all"):
+            argv.append("--all")
+    elif action == "text":
+        argv.append("--text")
+    elif action == "find":
+        q = _str(args, "find", True)
+        argv += ["--find", q]
+    elif action == "shot":
+        argv.append("--shot")
+        if _bool(args, "full"):
+            argv.append("--full")
+    elif action == "console":
+        argv.append("--console")
+        if _bool(args, "errors"):
+            argv.append("--errors")
+    elif action == "network":
+        argv.append("--network")
+    else:
+        argv.append("--tabs")
+
+    code, out = _browser_run(argv, float((to or 30.0) + 15.0))
+    if code == 0 and action == "shot":
+        raw_text = out[0] if isinstance(out, list) and out else (out if isinstance(out, str) else "")
+        try:
+            data = json.loads(raw_text)
+        except (ValueError, TypeError):
+            data = None
+        if isinstance(data, dict) and isinstance(data.get("path"), str) and os.path.isfile(data["path"]):
+            try:
+                with open(data["path"], "rb") as f:
+                    b64 = base64.b64encode(f.read()).decode("ascii")
+                items: List[Any] = [raw_text, {"type": "image", "data": b64, "mimeType": "image/jpeg"}]
+                if isinstance(out, list) and len(out) > 1:
+                    items.extend(out[1:])
+                return code, items
+            except OSError:
+                pass
+    return code, out
+
+
+def t_browser_act(args: dict) -> Tuple[int, Any]:
+    action = _str(args, "action", True)
+    valid = ("open", "click", "type", "key", "scroll", "hover", "select", "wait",
+             "back", "forward", "reload", "close", "activate", "eval")
+    if action not in valid:
+        raise ToolError(f"`action` must be one of: {', '.join(valid)}")
+    argv = ["act"]
+    br = _str(args, "browser")
+    if br:
+        argv += ["--browser", br]
+    tab = _int(args, "tab", 0, 2**31 - 1)
+    if tab is not None:
+        argv += ["--tab", str(tab)]
+    to = _num(args, "timeout", 1, 120)
+    if to is not None:
+        argv += ["--timeout", f"{to:g}"]
+    argv.append(action)
+
+    if action == "open":
+        url = _str(args, "url", True)
+        argv.append(url)
+        if _bool(args, "new"):
+            argv.append("--new")
+        if _bool(args, "focus"):
+            argv.append("--focus")
+        if _bool(args, "force"):
+            argv.append("--force")
+    elif action == "click":
+        ref = _str(args, "ref")
+        x = _num(args, "x", -100000, 100000)
+        y = _num(args, "y", -100000, 100000)
+        if (x is None) != (y is None):
+            raise ToolError("`click` requires both `x` and `y` together")
+        if ref and x is not None:
+            raise ToolError("pass either `ref` or `x`/`y`, not both")
+        if ref:
+            argv.append(ref)
+        elif x is not None and y is not None:
+            argv.append(f"{x:g},{y:g}")
+        else:
+            raise ToolError("`click` requires `ref` or both `x` and `y`")
+        if _bool(args, "double"):
+            argv.append("--double")
+        if _bool(args, "right"):
+            argv.append("--right")
+    elif action == "type":
+        raw_text = args.get("text")
+        if not isinstance(raw_text, str) or raw_text == "":
+            raise ToolError("`text` is required")
+        ref = _str(args, "ref")
+        if _bool(args, "submit"):
+            argv.append("--submit")
+        argv.append("--")
+        if ref:
+            argv.append(ref)
+        argv.append(raw_text)
+    elif action == "key":
+        argv += ["--", _str(args, "keys", True)]
+    elif action == "scroll":
+        ref = _str(args, "ref")
+        down = _int(args, "down", 1, 100000)
+        up = _int(args, "up", 1, 100000)
+        if down is not None and up is not None:
+            raise ToolError("pass either `down` or `up`, not both")
+        if down is not None:
+            argv += ["--down", str(down)]
+        elif up is not None:
+            argv += ["--up", str(up)]
+        if ref:
+            argv += ["--", ref]
+    elif action == "hover":
+        argv += ["--", _str(args, "ref", True)]
+    elif action == "select":
+        ref = _str(args, "ref", True)
+        val = args.get("value")
+        if not isinstance(val, str):
+            raise ToolError("`value` must be a string")
+        argv += ["--", ref, val]
+    elif action == "wait":
+        ms = _int(args, "ms", 1, 120000)
+        wtext = _str(args, "text")
+        gone = _str(args, "gone")
+        chosen = sum(1 for v in (ms is not None, bool(wtext), bool(gone)) if v)
+        if chosen != 1:
+            raise ToolError("`wait` requires exactly one of `ms`, `text`, or `gone`")
+        if ms is not None:
+            argv += ["--ms", str(ms)]
+        elif wtext:
+            argv += ["--text", wtext]
+        else:
+            argv += ["--gone", gone]
+    elif action == "eval":
+        expr = args.get("expression")
+        if not isinstance(expr, str) or not expr.strip():
+            raise ToolError("`expression` is required")
+        argv += ["--", expr]
+
+    return _browser_run(argv, float((to or 30.0) + 15.0))
+
+
 # ---- quota: Antigravity's language server, read-only
 
 # the language server is local: no proxy (and no slow lookup of the system's proxy settings on macOS)
@@ -1137,6 +1308,58 @@ TOOLS: List[Dict[str, Any]] = [
                     "gone": {"type": "boolean", "description": "For 'wait': wait until text disappears."},
                     "shot": {"type": "boolean", "description": "Take a screenshot after the action."}},
      "required": ["action", "workspace"], "annotations": DRIVES_DEVICE},
+    {"name": "browser_list", "script": "browser", "run": t_browser_list,
+     "description": "List paired and connected Chrome browsers (local on this computer, or remote on another LAN "
+                    "device with IP and name) and their open tabs.",
+     "properties": {},
+     "required": [], "annotations": OPEN_WORLD_READ_ONLY},
+    {"name": "browser_page", "script": "browser", "run": t_browser_page,
+     "description": "Inspect a page in a connected Chrome browser (local on this computer, or remote on another LAN "
+                    "device): accessibility tree, text, filtered search, screenshot (saved as JPEG and returned as an "
+                    "image), console logs, network log, or tabs.",
+     "properties": {"action": {"type": "string", "enum": ["tree", "text", "find", "shot", "console", "network", "tabs"],
+                               "description": "Inspection action to run."},
+                    "browser": {"type": "string", "description": "Browser id ('b2'), name substring, 'local', or 'remote'."},
+                    "tab": {"type": "integer", "minimum": 0, "description": "Tab ID (optional; defaults to active agent tab)."},
+                    "all": {"type": "boolean", "description": "For 'tree': include all visible elements."},
+                    "find": {"type": "string", "description": "For 'find': case-insensitive text query."},
+                    "full": {"type": "boolean", "description": "For 'shot': full-page screenshot."},
+                    "errors": {"type": "boolean", "description": "For 'console': only errors."},
+                    "timeout": {"type": "number", "minimum": 1, "maximum": 120,
+                                "description": "Timeout in seconds (default 30)."}},
+     "required": ["action"], "annotations": OPEN_WORLD_READ_ONLY},
+    {"name": "browser_act", "script": "browser", "run": t_browser_act,
+     "description": "Drive a connected Chrome browser (local on this computer, or remote on another LAN device): "
+                    "open URLs (for remote browsers, localhost URLs are rewritten to the hub's LAN IP and fail if the "
+                    "dev server listens on localhost only unless force=true), click, type, press keys, scroll, hover, "
+                    "select, wait, navigate, manage tabs, or eval JS.",
+     "properties": {"action": {"type": "string",
+                               "enum": ["open", "click", "type", "key", "scroll", "hover", "select", "wait",
+                                        "back", "forward", "reload", "close", "activate", "eval"],
+                               "description": "Browser action to perform."},
+                    "browser": {"type": "string", "description": "Browser id ('b2'), name substring, 'local', or 'remote'."},
+                    "tab": {"type": "integer", "minimum": 0, "description": "Tab ID (optional)."},
+                    "url": {"type": "string", "description": "For 'open': URL to navigate to."},
+                    "new": {"type": "boolean", "description": "For 'open': open in a new tab in the Antigravity group."},
+                    "focus": {"type": "boolean", "description": "For 'open': focus the tab."},
+                    "force": {"type": "boolean", "description": "For 'open' on remote: navigate even if hub_ip:port TCP probe fails."},
+                    "ref": {"type": "string", "description": "Element ref (e.g. 'r12') for click/type/scroll/hover/select."},
+                    "x": {"type": "number", "description": "X coordinate for 'click' (with y)."},
+                    "y": {"type": "number", "description": "Y coordinate for 'click' (with x)."},
+                    "double": {"type": "boolean", "description": "For 'click': double click."},
+                    "right": {"type": "boolean", "description": "For 'click': right click."},
+                    "text": {"type": "string", "description": "Text for 'type', or text to wait for in 'wait'."},
+                    "submit": {"type": "boolean", "description": "For 'type': press Enter after typing."},
+                    "keys": {"type": "string", "description": "For 'key': key combo (e.g. 'Enter', 'ctrl+a')."},
+                    "down": {"type": "integer", "minimum": 1, "description": "For 'scroll': pixels down."},
+                    "up": {"type": "integer", "minimum": 1, "description": "For 'scroll': pixels up."},
+                    "value": {"type": "string", "description": "For 'select': option value."},
+                    "ms": {"type": "integer", "minimum": 1, "description": "For 'wait': milliseconds."},
+                    "gone": {"type": "string", "description": "For 'wait': wait until text disappears."},
+                    "expression": {"type": "string", "description": "For 'eval': JS expression (requires Allow JavaScript)."},
+                    "timeout": {"type": "number", "minimum": 1, "maximum": 120,
+                                "description": "Timeout in seconds (default 30)."}},
+     "required": ["action"], "annotations": DRIVES_DEVICE},
 ]
 BY_NAME = {t["name"]: t for t in TOOLS}  # every tool answers a call — one whose script is missing says so
 
@@ -1168,13 +1391,14 @@ GUIDE = (  # what instructions() says, for each tool that is there
     ("deps_audit", "deps_audit audits dependencies."),
     ("ui_check", "ui_check checks web pages in headless Chrome."),
     ("mobile_ui", "mobile_ui inspects and mobile_act drives simulators/emulators."),
+    ("browser_list", "browser_list lists paired/connected Chrome browsers, browser_page inspects pages, and browser_act drives them."),
 )
 
 
 def instructions() -> str:
     have = [t["name"] for t in available()]
-    writes = [n for n in ("lsp_rename", "mobile_act") if n in have]
-    shots = [n for n in ("mobile_ui", "ui_check") if n in have]
+    writes = [n for n in ("lsp_rename", "mobile_act", "browser_act") if n in have]
+    shots = [n for n in ("mobile_ui", "ui_check", "browser_page") if n in have]
     return " ".join(
         [f"Antigravity Plus tools ({len(have)})."] + [text for name, text in GUIDE if name in have]
         + [("All are read-only except " + " and ".join(writes) + "." if writes else "All are read-only.")
@@ -1294,8 +1518,9 @@ class Server:
             log(f"{tool['name']} crashed: {e!r}")
             code, out = 1, f"{tool['name']} failed inside the server: {e}"
         log(f"{tool['name']} → exit {code} in {time.time() - started:.1f} s")
-        texts = out if isinstance(out, list) else [out]  # a json=true result: the JSON, then stderr on its own
-        self.reply(mid, {"content": [{"type": "text", "text": str(t)} for t in texts], "isError": code != 0})
+        items = out if isinstance(out, list) else [out]  # a json=true result: the JSON, then stderr on its own
+        content = [item if isinstance(item, dict) and "type" in item else {"type": "text", "text": str(item)} for item in items]
+        self.reply(mid, {"content": content, "isError": code != 0})
 
     def serve(self, inp) -> None:
         while True:

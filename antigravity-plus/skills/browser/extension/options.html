@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="optionsTitle">Antigravity Plus — Settings</title>
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div class="options-layout">
+    <!-- Left Sidebar Nav -->
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <img src="icons/logo.svg" alt="" class="sidebar-logo">
+        <div>
+          <div class="sidebar-title" data-i18n="panelTitle">Antigravity Plus</div>
+          <div class="sidebar-sub" data-i18n="optionsSubtitle">Browser Extension</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" aria-label="Settings sections">
+        <button type="button" class="nav-item active" data-section="connections">
+          <svg viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1" fill="currentColor" stroke="none"/></svg>
+          <span data-i18n="navConnections">Connections</span>
+        </button>
+        <button type="button" class="nav-item" data-section="sites">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>
+          <span data-i18n="navSites">Sites & conversations</span>
+        </button>
+        <button type="button" class="nav-item" data-section="permissions">
+          <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span data-i18n="navPermissions">Permissions</span>
+        </button>
+        <button type="button" class="nav-item" data-section="shortcuts">
+          <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"/></svg>
+          <span data-i18n="navShortcuts">Shortcuts</span>
+        </button>
+        <button type="button" class="nav-item" data-section="options">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span data-i18n="navOptions">Options</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <span id="sidebarStatusDot" class="dot dot-disconnected"></span>
+        <span id="sidebarStatusText" data-i18n="statusDisconnected">Disconnected</span>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="content">
+      <!-- Extension Update Banner -->
+      <div id="updateBanner" class="update-banner hidden">
+        <span id="updateBannerMsg" class="update-banner-text" data-i18n="updateReadyBanner">Update ready — press Reload</span>
+        <button id="reloadExtBtn" type="button" class="btn btn-sm btn-primary" data-i18n="reloadButton">Reload</button>
+      </div>
+
+      <!-- 1. Connections -->
+      <section id="sec-connections" class="section">
+        <div class="section-head">
+          <div>
+            <h1 data-i18n="navConnections">Connections</h1>
+            <p class="section-desc" data-i18n="connectionsDesc">Manage local and LAN Antigravity hubs paired with this browser.</p>
+          </div>
+          <button id="findHubsBtn" type="button" class="btn btn-primary" data-i18n="findButton">Find</button>
+        </div>
+
+        <div id="findFeedback" class="feedback-note hidden"></div>
+
+        <div id="hubsList" class="hubs-list"></div>
+        <div id="hubsEmpty" class="card empty-card hidden" data-i18n="hubsEmpty">No hubs paired yet. Click Find to connect to a local hub, or pair a remote hub below.</div>
+
+        <div class="card">
+          <h2 class="card-title" data-i18n="pairHeading">Pair with a code</h2>
+          <p class="card-desc" data-i18n="pairDesc">Connect to an Antigravity hub on another computer over your local network.</p>
+          <form id="pairForm" class="pair-grid">
+            <label class="field">
+              <span data-i18n="hubAddressLabel">Hub address</span>
+              <input id="hubAddrInput" type="text" autocomplete="off" spellcheck="false"
+                     data-i18n-placeholder="hubAddressPlaceholder" placeholder="127.0.0.1:8765 or 192.168.1.10:8765">
+            </label>
+            <label class="field">
+              <span data-i18n="pairCodeLabel">6-digit pairing code</span>
+              <input id="pairCodeInput" type="text" inputmode="numeric" maxlength="8" autocomplete="off"
+                     data-i18n-placeholder="pairCodePlaceholder" placeholder="123456">
+            </label>
+            <div class="pair-submit">
+              <button id="pairBtn" type="submit" class="btn btn-primary" data-i18n="pairButton">Pair</button>
+            </div>
+          </form>
+          <div id="pairError" class="error-banner hidden"></div>
+        </div>
+      </section>
+
+      <!-- 2. Sites & conversations -->
+      <section id="sec-sites" class="section hidden">
+        <div class="section-head">
+          <div>
+            <h1 data-i18n="navSites">Sites & conversations</h1>
+            <p class="section-desc" data-i18n="sitesSectionDesc">Each site gets its own workspace folder for side-panel chats. Clear a site to remove its folder and Antigravity conversations.</p>
+          </div>
+        </div>
+
+        <div id="hubSitesList" class="hub-sites-list"></div>
+        <div id="hubSitesEmpty" class="card empty-card hidden" data-i18n="sitesNoHubs">No hubs paired yet.</div>
+      </section>
+
+      <!-- 3. Permissions -->
+      <section id="sec-permissions" class="section hidden">
+        <div class="section-head">
+          <div>
+            <h1 data-i18n="navPermissions">Permissions</h1>
+            <p class="section-desc" data-i18n="permissionsDesc">Control what Antigravity agents are allowed to inspect and act on.</p>
+          </div>
+        </div>
+
+        <div class="card setting-list">
+          <label class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" data-i18n="toggleAllowed">Agents may control this browser</div>
+              <div class="setting-sub" data-i18n="toggleAllowedDesc">Master switch for all browser automation operations.</div>
+            </div>
+            <span class="switch">
+              <input id="toggleAllowed" type="checkbox">
+              <span class="switch-track"></span>
+            </span>
+          </label>
+
+          <div class="setting-row setting-row-wrap">
+            <div class="setting-info">
+              <div class="setting-title" data-i18n="tabAccessLabel">Which tabs agents may use</div>
+              <div class="setting-sub" data-i18n="tabAccessDesc">Keep agents in the Antigravity group, allowed tabs and approved sites, or allow all non-restricted tabs.</div>
+            </div>
+            <div id="tabAccessPicker" class="theme-segmented" role="group" aria-label="Which tabs agents may use">
+              <button type="button" class="theme-seg tab-access-seg" data-tab-access="agent" data-i18n="tabAccessAgent">Agent tabs, allowed tabs and sites</button>
+              <button type="button" class="theme-seg tab-access-seg" data-tab-access="all" data-i18n="tabAccessAll">All tabs</button>
+            </div>
+          </div>
+
+          <label class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" data-i18n="toggleAllowChatTab">Allow the tab you ask from in the chat</div>
+              <div class="setting-sub" data-i18n="toggleAllowChatTabDesc">Sending a message from the side panel grants agents access to that tab for this session.</div>
+            </div>
+            <span class="switch">
+              <input id="toggleAllowChatTab" type="checkbox">
+              <span class="switch-track"></span>
+            </span>
+          </label>
+
+          <label class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" data-i18n="toggleAllowJs">Allow JavaScript</div>
+              <div class="setting-sub" data-i18n="toggleAllowJsDesc">Allow agents to run JavaScript expressions inside permitted tabs.</div>
+            </div>
+            <span class="switch">
+              <input id="toggleAllowJs" type="checkbox">
+              <span class="switch-track"></span>
+            </span>
+          </label>
+
+          <div class="setting-row setting-row-wrap">
+            <div class="setting-info">
+              <div class="setting-title" data-i18n="openModeLabel">Where agents open pages</div>
+              <div class="setting-sub" data-i18n="openModeDesc">Open agent pages as a tab in the Antigravity group of your current window, or in a dedicated window.</div>
+            </div>
+            <div id="openModePicker" class="theme-segmented" role="group" aria-label="Where agents open pages">
+              <button type="button" class="theme-seg open-mode-seg" data-open-mode="tab" data-i18n="openModeTab">A tab in the current window</button>
+              <button type="button" class="theme-seg open-mode-seg" data-open-mode="window" data-i18n="openModeWindow">In a separate window</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Allowed Tabs -->
+        <div class="card">
+          <div class="card-head-row">
+            <div>
+              <h2 class="card-title" data-i18n="allowedTabsHeading">Allowed tabs</h2>
+              <p class="card-desc" data-i18n="allowedTabsDesc">Specific tabs you allowed for this browser session. Grants are cleared when a tab closes.</p>
+            </div>
+            <button id="allowTabBtn" type="button" class="btn btn-sm btn-primary" data-i18n="allowTabButton">Allow a tab…</button>
+          </div>
+          <div id="tabPicker" class="tab-picker hidden">
+            <div class="tab-picker-head">
+              <span class="tab-picker-title" data-i18n="pickTabHeading">Choose an open tab</span>
+              <button id="closeTabPickerBtn" type="button" class="btn btn-sm btn-ghost" data-i18n="cancelButton">Cancel</button>
+            </div>
+            <div id="openTabsList" class="tab-rows"></div>
+            <div id="openTabsEmpty" class="muted-note hidden" data-i18n="openTabsEmpty">No other open tabs to allow.</div>
+          </div>
+          <div id="allowedTabsList" class="tab-rows"></div>
+          <div id="allowedTabsEmpty" class="muted-note hidden" data-i18n="allowedTabsEmpty">No specific tabs allowed yet.</div>
+        </div>
+
+        <!-- Approved Sites -->
+        <div class="card">
+          <h2 class="card-title" data-i18n="approvedSitesHeading">Your approved sites</h2>
+          <p class="card-desc" data-i18n="approvedSitesDesc">Agents may also act on your own tabs matching these domains even when restricted to the Antigravity tab group.</p>
+          <form id="siteForm" class="inline-form">
+            <input id="siteInput" type="text" autocomplete="off" spellcheck="false"
+                   data-i18n-placeholder="approvedSitePlaceholder" placeholder="localhost:3000 or example.com">
+            <button type="submit" class="btn btn-primary" data-i18n="addSiteButton">Add</button>
+          </form>
+          <div id="sitesList" class="sites-list"></div>
+          <div id="sitesEmpty" class="muted-note hidden" data-i18n="approvedSitesEmpty">No approved sites added yet.</div>
+        </div>
+
+        <!-- Recent Agent Actions -->
+        <div class="card">
+          <div class="card-head-row">
+            <div>
+              <h2 class="card-title" data-i18n="actionsHeading">Recent agent actions</h2>
+              <p class="card-desc" data-i18n="actionsDesc">Latest browser operations executed by connected Antigravity agents.</p>
+            </div>
+            <button id="clearActionsBtn" type="button" class="btn btn-sm btn-ghost" data-i18n="clearActionsButton">Clear</button>
+          </div>
+          <ul id="actionsList" class="actions-list"></ul>
+          <div id="actionsEmpty" class="muted-note hidden" data-i18n="actionsEmpty">No agent actions yet.</div>
+        </div>
+      </section>
+
+      <!-- 3. Shortcuts -->
+      <section id="sec-shortcuts" class="section hidden">
+        <div class="section-head">
+          <div>
+            <h1 data-i18n="navShortcuts">Shortcuts</h1>
+            <p class="section-desc" data-i18n="shortcutsDesc">Keyboard shortcuts for opening the Antigravity Plus side panel.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="shortcut-row">
+            <div>
+              <div class="setting-title" data-i18n="cmdOpenPanel">Open Antigravity Plus side panel</div>
+              <div class="setting-sub" data-i18n="shortcutHint">Configure this shortcut in Chrome's extension shortcuts page.</div>
+            </div>
+            <kbd id="shortcutKey" class="kbd">Alt+Shift+A</kbd>
+          </div>
+          <div class="shortcut-actions">
+            <button id="openShortcutsBtn" type="button" class="btn btn-primary" data-i18n="openShortcutsButton">Open chrome://extensions/shortcuts</button>
+            <button id="copyShortcutsBtn" type="button" class="btn" data-i18n="copyUrlButton">Copy URL</button>
+          </div>
+          <div id="shortcutsNote" class="feedback-note hidden"></div>
+        </div>
+      </section>
+
+      <!-- 4. Options -->
+      <section id="sec-options" class="section hidden">
+        <div class="section-head">
+          <div>
+            <h1 data-i18n="navOptions">Options</h1>
+            <p class="section-desc" data-i18n="optionsDesc">Personalize how this browser appears and behaves.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title" data-i18n="browserNameLabel">This browser's name</h2>
+          <p class="card-desc" data-i18n="browserNameDesc">Shown in Antigravity so agents and you can tell browsers apart.</p>
+          <form id="nameForm" class="inline-form">
+            <input id="browserNameInput" type="text" autocomplete="off"
+                   data-i18n-placeholder="browserNamePlaceholder" placeholder="e.g. Work Laptop Chrome">
+            <button type="submit" class="btn btn-primary" data-i18n="saveNameButton">Save</button>
+          </form>
+          <div id="savedHint" class="feedback-note feedback-ok hidden" data-i18n="savedHint">Saved</div>
+        </div>
+
+        <div class="card setting-list">
+          <label class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" data-i18n="toggleNotifications">Task completion notifications</div>
+              <div class="setting-sub" data-i18n="toggleNotificationsDesc">Show a browser notification when an agent finishes, asks a question, or needs approval.</div>
+            </div>
+            <span class="switch">
+              <input id="toggleNotifications" type="checkbox">
+              <span class="switch-track"></span>
+            </span>
+          </label>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" data-i18n="themeLabel">Theme</div>
+              <div class="setting-sub" data-i18n="themeDesc">Choose dark, light, or follow your system preference.</div>
+            </div>
+            <div id="themePicker" class="theme-segmented">
+              <button type="button" class="theme-seg" data-theme-val="system" data-i18n="themeSystem">System</button>
+              <button type="button" class="theme-seg" data-theme-val="dark" data-i18n="themeDark">Dark</button>
+              <button type="button" class="theme-seg" data-theme-val="light" data-i18n="themeLight">Light</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" data-i18n="languageLabel">Language</div>
+              <div class="setting-sub" data-i18n="languageFollowsChrome">Follows Chrome's display language automatically (English / Русский).</div>
+            </div>
+            <span id="langBadge" class="pill">Chrome</span>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Confirm Modal -->
+  <div id="confirmModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+    <div class="modal-dialog">
+      <h2 id="confirmTitle" class="modal-title"></h2>
+      <p id="confirmBody" class="modal-body"></p>
+      <div class="modal-actions">
+        <button id="confirmCancelBtn" type="button" class="btn btn-sm" data-i18n="cancelButton">Cancel</button>
+        <button id="confirmOkBtn" type="button" class="btn btn-sm btn-danger" data-i18n="clearButton">Clear</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="options.js"></script>
+</body>
+</html>

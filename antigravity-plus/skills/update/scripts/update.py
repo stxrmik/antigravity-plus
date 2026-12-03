@@ -613,6 +613,9 @@ def rollback() -> int:
         snapshot(swap)  # what is installed now becomes the "previous" one: a second rollback goes forward again
         panel_before = file_hash(os.path.join(DEST, "sidecars", "usage", "server.mjs"))
         mirror(prev, DEST)
+        ext_src = os.path.join(DEST, "skills", "browser", "extension")
+        if os.path.isdir(ext_src):
+            mirror(ext_src, os.path.join(DATA, "browser", "extension"))
         if os.path.isdir(os.path.join(PREVIOUS, "claude-skill")) and (claude_skill_ours() or not os.path.exists(CLAUDE_SKILL)):
             mirror(os.path.join(PREVIOUS, "claude-skill"), CLAUDE_SKILL)
         if os.path.isfile(os.path.join(PREVIOUS, "modules.json")):

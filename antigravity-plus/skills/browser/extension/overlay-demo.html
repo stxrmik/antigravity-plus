@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Antigravity Plus — Page Overlay Demo</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      line-height: 1.5;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 32px;
+      background: #ffffff;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .topbar-brand { font-weight: 700; font-size: 16px; color: #0f172a; }
+    .topbar-nav { display: flex; gap: 20px; font-size: 14px; color: #475569; }
+    .container {
+      max-width: 1020px;
+      margin: 32px auto;
+      padding: 0 24px;
+      display: grid;
+      grid-template-columns: 1.4fr 1fr;
+      gap: 24px;
+    }
+    .card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 24px;
+    }
+    h1 { margin: 0 0 8px; font-size: 22px; }
+    h2 { margin: 0 0 12px; font-size: 16px; }
+    p { margin: 0 0 16px; color: #475569; font-size: 14px; }
+    .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 14px; font-size: 13px; font-weight: 500; }
+    .field input {
+      padding: 9px 12px;
+      border-radius: 8px;
+      border: 1px solid #cbd5e1;
+      font-size: 14px;
+    }
+    .btn {
+      padding: 10px 18px;
+      border-radius: 8px;
+      border: none;
+      background: #0f172a;
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .summary-row {
+      display: flex;
+      justify-content: space-between;
+      padding: 10px 0;
+      border-bottom: 1px solid #f1f5f9;
+      font-size: 14px;
+    }
+    .summary-row.total { font-weight: 700; border-bottom: none; padding-top: 14px; }
+    body.dark {
+      background: #0b0f19;
+      color: #e2e8f0;
+    }
+    body.dark .topbar {
+      background: #121826;
+      border-bottom-color: #243049;
+    }
+    body.dark .topbar-brand { color: #f8fafc; }
+    body.dark .topbar-nav { color: #94a3b8; }
+    body.dark .card {
+      background: #121826;
+      border-color: #243049;
+    }
+    body.dark p { color: #94a3b8; }
+    body.dark .field input {
+      background: #0b0f19;
+      border-color: #334466;
+      color: #f1f5f9;
+    }
+    body.dark .btn {
+      background: #6366f1;
+      color: #ffffff;
+    }
+    body.dark .summary-row { border-bottom-color: #1e293b; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-brand">Acme Store</div>
+    <nav class="topbar-nav">
+      <span>Catalog</span>
+      <span>Orders</span>
+      <span>Checkout</span>
+      <span>Support</span>
+    </nav>
+  </header>
+
+  <main class="container">
+    <section class="card">
+      <h1>Checkout</h1>
+      <p>Sample page demonstrating the Antigravity Plus active-agent glow and top control pill.</p>
+      <label class="field">
+        <span>Full name</span>
+        <input type="text" value="Alex Rivera" readonly>
+      </label>
+      <label class="field">
+        <span>Email address</span>
+        <input type="text" value="alex@example.com" readonly>
+      </label>
+      <label class="field">
+        <span>Shipping address</span>
+        <input type="text" value="420 Market St, Suite 400" readonly>
+      </label>
+      <button type="button" class="btn">Place order</button>
+    </section>
+
+    <aside class="card">
+      <h2>Order summary</h2>
+      <div class="summary-row"><span>Mechanical Keyboard</span><span>$129.00</span></div>
+      <div class="summary-row"><span>USB-C Braided Cable</span><span>$20.00</span></div>
+      <div class="summary-row"><span>Shipping</span><span>Free</span></div>
+      <div class="summary-row total"><span>Total</span><span>$149.00</span></div>
+    </aside>
+  </main>
+
+  <script type="module" src="overlay-demo.js"></script>
+</body>
+</html>

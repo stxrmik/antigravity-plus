@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import filecmp
+import hashlib
 import json
 import locale
 import os
@@ -49,6 +50,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -60,6 +62,7 @@ SRC = os.path.join(HERE, "antigravity-plus")
 DEST = os.path.join(os.path.expanduser("~"), ".gemini", "config", "plugins", "antigravity-plus")
 DATA = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-plus")  # memory, settings, state, logs
 CHOICE = os.path.join(DATA, "modules.json")                                   # the modules chosen (read by the hooks)
+BROWSER_EXT = os.path.join(DATA, "browser", "extension")                      # permanent Chrome extension folder (synced in place)
 CLAUDE = os.path.join(os.path.expanduser("~"), ".claude")                    # Claude Code's own folder
 CLAUDE_SRC = os.path.join(HERE, "claude-code", "skills", "antigravity")
 CLAUDE_DEST = os.path.join(CLAUDE, "skills", "antigravity")
@@ -121,6 +124,8 @@ UI_TEXT = {
         "s_python": "Python для хуков", "s_stage": "Сборка выбранных модулей", "s_rules": "Правила и инструкции субагентов",
         "s_hooks": "Хуки и MCP-сервер", "s_copy": "Установка в {path}", "s_save": "Сохранение выбора",
         "s_panel": "Панель Control Center", "s_bridge": "Мост Claude Code", "s_doctor": "Проверка Antigravity (doctor)",
+        "mcp_restarted": "MCP-сервер перезапущен в Antigravity: инструментов {n}",
+        "mcp_failed": "MCP-сервер не перезапустился ({e}): перезапустите Antigravity, если новых инструментов нет",
         "files": "файлов: {n}", "updated": "обновлено файлов: {n}", "trimmed": "очищено от лишних ссылок: {n}",
         "untouched": "без изменений", "hooks_detail": "событий хуков: {events} · MCP antigravity-plus_tools · `{py}`",
         "not_chosen": "модуль не выбран", "no_claude": "Claude Code не найден",
@@ -164,6 +169,8 @@ UI_TEXT = {
         "s_python": "Python for the hooks", "s_stage": "Staging the chosen modules", "s_rules": "Rules and subagent instructions",
         "s_hooks": "Hooks and the MCP server", "s_copy": "Installing into {path}", "s_save": "Saving the choice",
         "s_panel": "Control Center panel", "s_bridge": "Claude Code bridge", "s_doctor": "Antigravity check (doctor)",
+        "mcp_restarted": "MCP server restarted in Antigravity: {n} tools",
+        "mcp_failed": "the MCP server didn't restart ({e}): restart Antigravity if new tools are missing",
         "files": "{n} files", "updated": "{n} files updated", "trimmed": "{n} files trimmed of missing commands",
         "untouched": "unchanged", "hooks_detail": "{events} hook events · MCP antigravity-plus_tools · `{py}`",
         "not_chosen": "module not chosen", "no_claude": "Claude Code not found",
@@ -284,6 +291,33 @@ def write_mcp(dest: str, python: str) -> None:
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
         f.write("\n")
+
+
+def write_sidecars(dest: str, python: str) -> None:
+    """Rewrite python3 sidecars/*/sidecar.json so they use this computer's Python command (e.g. `py -3 -X utf8` on Windows)."""
+    root = os.path.join(dest, "sidecars")
+    if not os.path.isdir(root):
+        return
+    parts = python.split()
+    if not parts:
+        return
+    cmd, extra = parts[0], parts[1:]
+    for name in sorted(os.listdir(root)):
+        path = os.path.join(root, name, "sidecar.json")
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict) or data.get("command") != "python3":
+            continue
+        args = list(data.get("args") or [])
+        if extra[-2:] == ["-X", "utf8"] and args[:2] == ["-X", "utf8"]:
+            args = args[2:]
+        data["command"] = cmd
+        data["args"] = extra + args
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.write("\n")
 
 
 # ─────────────────────────────── modules ───────────────────────────────
@@ -679,6 +713,12 @@ def stage_copy(chosen: Set[str]) -> str:
 
     try:
         shutil.copytree(SRC, dest, ignore=ignore)
+        if "browser" in chosen:  # the side panel's chat drives Antigravity through delegate.py (agchat.py)
+            vendor = os.path.join(dest, "skills", "browser", "scripts", "vendor")
+            for name in ("delegate.py", "agy_cli.py"):
+                if os.path.isfile(os.path.join(CLAUDE_SRC, "scripts", name)):
+                    os.makedirs(vendor, exist_ok=True)
+                    shutil.copy2(os.path.join(CLAUDE_SRC, "scripts", name), os.path.join(vendor, name))
     except BaseException:  # Ctrl-C or a full disk: leave nothing behind
         shutil.rmtree(root, ignore_errors=True)
         raise
@@ -711,6 +751,7 @@ def stage_python(root: str, python: str) -> None:
     if python != "python3":
         write_hooks(dest, python)
         write_mcp(dest, python)
+        write_sidecars(dest, python)
 
 
 def count_files(folder: str) -> int:
@@ -799,6 +840,75 @@ def remove_claude_skill() -> Optional[str]:
         shutil.rmtree(CLAUDE_DEST, ignore_errors=True)
         return f"  claude : removed {CLAUDE_DEST} (module not chosen)"
     return None
+
+
+MCP_SERVER = "antigravity-plus_tools"
+
+
+def mcp_fingerprint() -> str:
+    """What the installed MCP server is made of: a change means Antigravity's running copy is stale."""
+    path = os.path.join(DEST, "mcp", "server.py")
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return ""
+
+
+def installed_mcp_tools() -> Set[str]:
+    """The tool names the installed server lists (its tools/list: only tools whose script is installed)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("agp_installed_mcp_server", os.path.join(DEST, "mcp", "server.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)  # module level only defines things; main() runs under __name__ == "__main__"
+    return {t["name"] for t in mod.tool_list()}
+
+
+def refresh_mcp(before: str, lang: str) -> str:
+    """Antigravity Desktop keeps the plugin's MCP server it started, with the tool list it read then: tools a new
+    release or module adds stay «Unknown tool» (and their descriptions missing) until that server restarts. Restart
+    just ours (RefreshMcpServers {serverName}) when its code changed or what Antigravity knows differs from what the
+    installed server lists. The CLI starts a fresh language server per run and needs nothing. Returns a line or ""."""
+    if os.environ.get("AGP_UPDATE_PANEL", "").lower() == "off":  # tests: never touch a running Antigravity
+        return ""
+    t = UI_TEXT[lang]
+    try:
+        sys.path.insert(0, os.path.join(DEST, "skills", "doctor", "scripts"))
+        import doctor
+        ls = doctor.discover_ls()
+        if not ls:
+            return ""
+
+        def known() -> Optional[Tuple[Set[str], str]]:
+            for item in doctor.rpc(ls, "GetMcpServerStates", {}).get("states") or []:
+                spec = item.get("spec") or {}
+                if spec.get("serverName") == MCP_SERVER:
+                    return {x.get("name") for x in item.get("tools") or []}, str(spec.get("pluginVersion") or "")
+            return None
+
+        now = known()
+        if now is None:  # not loaded (first install, or Antigravity hasn't picked the plugin up): it starts fresh
+            return ""
+        want = installed_mcp_tools()
+        if now[0] == want and now[1] == (version_of(DEST) or "") and mcp_fingerprint() == before:
+            return ""
+        doctor.rpc(ls, "RefreshMcpServers", {"serverName": MCP_SERVER})
+        for _ in range(40):
+            time.sleep(0.5)
+            now = known()
+            if now and now[0] == want:
+                return t["mcp_restarted"].format(n=len(want))
+        return t["mcp_failed"].format(e="timeout")
+    except Exception as e:  # never fail an install over this
+        return t["mcp_failed"].format(e=str(e)[:120])
+
+
+def sync_browser_extension() -> Optional[int]:
+    """Mirror the installed Chrome extension into its permanent folder without ever removing the folder itself."""
+    src = os.path.join(DEST, "skills", "browser", "extension")
+    if not os.path.isdir(src):
+        return None
+    return sync(src, BROWSER_EXT)
 
 
 STATE_FILES = ("state", "probe", "coord", "guard.log", "usage-cache.json", "delegate")
@@ -993,10 +1103,11 @@ def module_items(lang: str) -> List[tui.Item]:
 def run_doctor(capture: bool) -> Tuple[int, str]:
     # UTF-8 mode: on Windows the console's code page (cp1251, cp1252…) would mangle what the checks read and print
     cmd = [sys.executable, "-X", "utf8", os.path.join(DEST, "skills", "doctor", "scripts", "doctor.py"), "--install-check"]
+    env = dict(os.environ, PYTHONUTF8="1", AGP_BROWSER_NO_ENSURE="1")  # a check never starts the browser hub
     if not capture:
-        return subprocess.run(cmd).returncode, ""
+        return subprocess.run(cmd, env=env).returncode, ""
     r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
-                       stdin=subprocess.DEVNULL, env=dict(os.environ, PYTHONUTF8="1"))
+                       stdin=subprocess.DEVNULL, env=env)
     return r.returncode, (r.stdout or "") + (r.stderr or "")
 
 
@@ -1020,13 +1131,16 @@ def install_plain(a, lang: str) -> int:
 
     first = not os.path.isdir(DEST)
     staged = stage(chosen, python)
+    mcp_before = mcp_fingerprint()
     try:
         PROGRESS["copying"] = True
         changed = sync(os.path.join(staged, "antigravity-plus"), DEST)
     finally:
         shutil.rmtree(staged, ignore_errors=True)
     make_executable()
+    ext_changed = sync_browser_extension() if "browser" in chosen else None
     PROGRESS["copying"] = False
+    mcp_said = refresh_mcp(mcp_before, lang)
 
     version_text = version_of(DEST) or "?"
     save_choice(chosen, version_text, later, a.lang or (saved() or {}).get("lang"))
@@ -1042,6 +1156,10 @@ def install_plain(a, lang: str) -> int:
     print(f"  hooks  : run with `{python}` — session context, instructions, guard, edit checks, coordination, Stop")
     if "usage" in chosen:
         print("  panel  : sidecars/usage — side pane «Расход токенов» (Antigravity Desktop)")
+    if ext_changed is not None:
+        print(f"  browser: {BROWSER_EXT} ({ext_changed} files updated) — Chrome extension (Load unpacked once, Reload after updates)")
+    if mcp_said:
+        print(f"  mcp    : {mcp_said}")
     print(f"  data   : {DATA} (memory, settings, modules.json) + ~/.claude/projects/<project>/memory (shared with Claude Code)")
     claude = install_claude_skill(python) if "claude" in chosen else remove_claude_skill()
     if claude:
@@ -1121,10 +1239,14 @@ def install_rich(a, lang: str, ui) -> int:
             s.ok(t["hooks_detail"].format(events=hook_events(), py=python))
         with ui.step(t["s_copy"].format(path=short(DEST))) as s:
             PROGRESS["copying"] = True
+            mcp_before = mcp_fingerprint()
             changed = sync(os.path.join(staged, "antigravity-plus"), DEST)
             make_executable()
+            if "browser" in chosen:
+                sync_browser_extension()
             PROGRESS["copying"] = False
-            s.ok(t["updated"].format(n=changed))
+            mcp_said = refresh_mcp(mcp_before, lang)
+            s.ok(t["updated"].format(n=changed) + (" · " + mcp_said if mcp_said else ""))
     finally:
         if staged:
             shutil.rmtree(staged, ignore_errors=True)

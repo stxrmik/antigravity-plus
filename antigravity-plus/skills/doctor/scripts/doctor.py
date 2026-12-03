@@ -120,6 +120,18 @@ def frontmatter(path: str) -> Dict[str, str]:
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+def listed_mcp_tools() -> set:
+    """The tool names this install's MCP server lists (its tools/list); empty when it can't be read."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("agp_doctor_mcp_server", os.path.join(PLUGIN, "mcp", "server.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return {t["name"] for t in mod.tool_list()}
+    except Exception:
+        return set()
+
+
 def discover_ls() -> Optional[Tuple[str, str, str]]:
     """(address, CSRF token, Antigravity's version or "") of the running language server — the environment, its
     ~/.gemini/antigravity/daemon/hub_*.json (Antigravity 2.34+) or its command line (≤ 2.33): compat.language_server()."""
@@ -678,13 +690,14 @@ def antigravity_view(inv: dict, workspace: Optional[str], ls: Optional[Tuple[str
                   for s in (me.get("mcpServers") or [])
                   if isinstance(s, dict) and (s.get("serverName") or s.get("originalServerName") or s.get("name"))]
     if inv.get("mcp"):
-        states = {}
+        states, known_tools = {}, {}
         try:
             for item in (rpc(ls, "GetMcpServerStates", {}).get("states") or []):
                 spec = item.get("spec") if isinstance(item, dict) else {}
                 sname = str((spec or {}).get("serverName") or "")
                 if sname:
                     states[sname] = (str(item.get("status") or ""), str(item.get("error") or ""))
+                    known_tools[sname] = {str(t.get("name")) for t in item.get("tools") or [] if isinstance(t, dict)}
         except Exception:
             pass
         parts, ok_mcp = [], bool(plugin_mcp)
@@ -692,9 +705,15 @@ def antigravity_view(inv: dict, workspace: Optional[str], ls: Optional[Tuple[str
             full = f"{NAME}_{mname}" if not mname.startswith(f"{NAME}_") else mname
             st, err = states.get(full) or states.get(mname) or ("", "")
             short = st.replace("MCP_SERVER_STATUS_", "").lower() if st else "?"
+            stale = sorted(listed_mcp_tools() - known_tools.get(full, set())) if full in known_tools else []
             if err or "error" in short or "fail" in short:
                 ok_mcp = False
                 parts.append(f"`{full}` ({short}: {err[:80]})" if err else f"`{full}` ({short})")
+            elif stale:  # Antigravity still runs the server it started before an update: those tools are «Unknown»
+                ok_mcp = False
+                parts.append(f"`{full}` ({short}; Antigravity не знает {', '.join(stale[:4])}"
+                             + (f" и ещё {len(stale) - 4}" if len(stale) > 4 else "")
+                             + " — запустите установку ещё раз или перезапустите Antigravity)")
             else:
                 parts.append(f"`{full}` ({short})")
         out.append(f"{OK if ok_mcp else WARN} MCP: " + (", ".join(parts) if parts else "не подхвачен (перезапустите Antigravity)"))
@@ -1105,6 +1124,30 @@ def agents_status(ws: str) -> List[str]:
     return out
 
 
+def browser_status() -> List[str]:
+    """Local/LAN browser hub status (/browser): running, port, LAN mode, paired & connected count."""
+    script = os.path.join(PLUGIN, "skills", "browser", "scripts", "browser.py")
+    if not (os.path.isfile(os.path.join(PLUGIN, "skills", "browser", "SKILL.md")) and os.path.isfile(script)):
+        return ["ℹ️ модуль «Браузер в локальной сети» не установлен"]
+    try:
+        sys.path.insert(0, os.path.dirname(script))
+        import browser as bmod
+        cfg = bmod.hub_settings()
+        st = bmod.hub_status_live(timeout=1.0)
+        raw_paired = bmod._read_json(bmod.PAIRED_JSON)
+        paired_list = raw_paired.get("browsers") if isinstance(raw_paired, dict) else (raw_paired if isinstance(raw_paired, list) else [])
+        paired_n = len([b for b in (paired_list or []) if isinstance(b, dict) and b.get("id")])
+        if st is not None:
+            lan_txt = "вкл" if st.get("lan") else "выкл"
+            return [f"{OK} хаб запущен (pid {st.get('pid')}) на {st.get('bind')}:{st.get('port')} (LAN {lan_txt}) · "
+                    f"подключено {st.get('connected', 0)}, сопряжено {st.get('paired', paired_n)}"]
+        lan_txt = "вкл" if cfg.get("lan") else "выкл"
+        return [f"ℹ️ хаб не запущен (порт {cfg.get('port', 8765)}, LAN {lan_txt}) · сопряжено {paired_n} — "
+                f"запуск: `browser.py hub start`, сопряжение: `browser.py pair`"]
+    except Exception as e:
+        return [f"{BAD} /browser не загрузился: {e}"]
+
+
 def lsp_status(ws: str) -> List[str]:
     """Language servers for /lsp: which languages of this project have one, and what runs in the background."""
     if not os.path.isfile(os.path.join(PLUGIN, "skills", "lsp", "SKILL.md")):
@@ -1248,6 +1291,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     rep += ["", "### Агенты и доступ"] + agents_status(ws)
     rep += ["", "### Навигация по коду (/lsp)"] + lsp_status(ws)
     rep += ["", "### Симулятор и эмулятор (/mobile)"] + mobile_status(ws)
+    rep += ["", "### Браузер в локальной сети (/browser)"] + browser_status()
     rep += ["", "### Последние срабатывания guard"] + guard_log()
     print("\n".join(rep))
     return 0

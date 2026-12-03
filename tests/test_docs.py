@@ -21,7 +21,7 @@ agents = len([n for n in os.listdir(os.path.join(PLUGIN, "agents")) if n.endswit
 with open(os.path.join(PLUGIN, "hooks.json"), encoding="utf-8") as f:
     hooks = json.load(f)  # {hook name: {event: [...]}}: one entry per hook
 tools = len(re.findall(r'^    \{"name": "\w+", "script":', read("antigravity-plus", "mcp", "server.py"), re.M))
-check("counted 36 skills, 7 subagents, 6 hooks, 19 tools", (skills, agents, len(hooks), tools) == (36, 7, 6, 19), (skills, agents, len(hooks), tools))
+check("counted 37 skills, 7 subagents, 6 hooks, 22 tools", (skills, agents, len(hooks), tools) == (37, 7, 6, 22), (skills, agents, len(hooks), tools))
 want = f"{skills} skills, {agents} subagents, {len(hooks)} hooks"
 check("AGENTS.md and plugin.json state the counts", want in agents_md and want in manifest and f"{tools}-tool" in agents_md and f"{tools}-tool" in manifest)
 ru_tools = "инструмент" if tools % 10 == 1 and tools % 100 != 11 else ("инструмента" if 2 <= tools % 10 <= 4 and not 12 <= tools % 100 <= 14 else "инструментов")

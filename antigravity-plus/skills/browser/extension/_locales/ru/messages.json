@@ -1,0 +1,867 @@
+{
+  "extName": {
+    "message": "Antigravity Plus Browser"
+  },
+  "extDescription": {
+    "message": "Чат в боковой панели и управление браузером для агентов Antigravity на этом компьютере или по локальной сети."
+  },
+  "cmdOpenPanel": {
+    "message": "Открыть боковую панель Antigravity Plus"
+  },
+  "ctxAskSelection": {
+    "message": "Спросить Antigravity об этом"
+  },
+  "panelTitle": {
+    "message": "Antigravity Plus"
+  },
+  "optionsTitle": {
+    "message": "Antigravity Plus — Настройки"
+  },
+  "optionsSubtitle": {
+    "message": "Расширение для браузера"
+  },
+  "historyTooltip": {
+    "message": "История диалогов"
+  },
+  "historyHeading": {
+    "message": "Диалоги"
+  },
+  "newChatTooltip": {
+    "message": "Новый чат"
+  },
+  "moreTooltip": {
+    "message": "Меню"
+  },
+  "menuSettings": {
+    "message": "Настройки"
+  },
+  "menuDisconnect": {
+    "message": "Отключиться"
+  },
+  "hubBannerDisconnected": {
+    "message": "Нет подключения к хабу Antigravity."
+  },
+  "findButton": {
+    "message": "Найти"
+  },
+  "findingStatus": {
+    "message": "Поиск…"
+  },
+  "findResultNone": {
+    "message": "Локальный хаб на 127.0.0.1:8765–8769 не найден."
+  },
+  "findResultFound": {
+    "message": "Найдено локальных хабов: $COUNT$.",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "pairDeviceButton": {
+    "message": "Привязать устройство"
+  },
+  "emptyHeading": {
+    "message": "Спросите Antigravity об этой странице"
+  },
+  "emptySubheading": {
+    "message": "Проверяйте ошибки, делайте краткие выжимки или просите агента тестировать сценарии прямо из Chrome."
+  },
+  "chipCheckErrors": {
+    "message": "Проверь эту страницу на ошибки"
+  },
+  "chipSummarize": {
+    "message": "Сделай краткое содержание страницы"
+  },
+  "chipFixLayout": {
+    "message": "Почини баг вёрстки, который я здесь вижу"
+  },
+  "chipTestSignup": {
+    "message": "Протестируй форму регистрации"
+  },
+  "composerPlaceholder": {
+    "message": "Спросить Antigravity…"
+  },
+  "attachTooltip": {
+    "message": "Прикрепить контекст"
+  },
+  "attachScreenshotMenu": {
+    "message": "Прикрепить скриншот текущей вкладки"
+  },
+  "attachSelectionMenu": {
+    "message": "Прикрепить выделенный текст"
+  },
+  "attachedScreenshot": {
+    "message": "Скриншот"
+  },
+  "attachedSelection": {
+    "message": "Выделение"
+  },
+  "targetMachineLabel": {
+    "message": "Компьютер"
+  },
+  "targetEngineLabel": {
+    "message": "Движок"
+  },
+  "targetWorkspaceLabel": {
+    "message": "Проект"
+  },
+  "noWorkspace": {
+    "message": "Проект по умолчанию"
+  },
+  "thisComputer": {
+    "message": "Этот компьютер"
+  },
+  "anotherDevice": {
+    "message": "Другое устройство"
+  },
+  "engineAuto": {
+    "message": "Авто"
+  },
+  "engineDesktop": {
+    "message": "Desktop"
+  },
+  "engineCli": {
+    "message": "CLI"
+  },
+  "engineNone": {
+    "message": "Antigravity не найден"
+  },
+  "modelTiersLabel": {
+    "message": "Уровни"
+  },
+  "modelLiveLabel": {
+    "message": "Модели"
+  },
+  "tierFast": {
+    "message": "Быстрая"
+  },
+  "tierStandard": {
+    "message": "Стандарт"
+  },
+  "tierStrong": {
+    "message": "Сильная"
+  },
+  "tierUltra": {
+    "message": "Ультра"
+  },
+  "tierClaude": {
+    "message": "Claude"
+  },
+  "sendTooltip": {
+    "message": "Отправить"
+  },
+  "copyButton": {
+    "message": "Копировать"
+  },
+  "copiedButton": {
+    "message": "Скопировано"
+  },
+  "noThreads": {
+    "message": "Диалогов пока нет."
+  },
+  "questionCardTitle": {
+    "message": "Antigravity спрашивает"
+  },
+  "waitingApprovalTitle": {
+    "message": "Ожидает подтверждения в Antigravity"
+  },
+  "notifDoneTitle": {
+    "message": "Antigravity завершил задачу"
+  },
+  "notifQuestionTitle": {
+    "message": "У Antigravity есть вопрос"
+  },
+  "notifApprovalTitle": {
+    "message": "Требуется подтверждение в Antigravity"
+  },
+  "notifErrorTitle": {
+    "message": "Ошибка чата Antigravity"
+  },
+  "navConnections": {
+    "message": "Подключения"
+  },
+  "navPermissions": {
+    "message": "Разрешения"
+  },
+  "navShortcuts": {
+    "message": "Горячие клавиши"
+  },
+  "navOptions": {
+    "message": "Параметры"
+  },
+  "connectionsDesc": {
+    "message": "Локальные и сетевые хабы Antigravity, связанные с этим браузером."
+  },
+  "hubsEmpty": {
+    "message": "Хабов пока нет. Нажмите «Найти» для локального хаба или привяжите удалённый ниже."
+  },
+  "pairHeading": {
+    "message": "Привязать по коду"
+  },
+  "pairDesc": {
+    "message": "Подключение к хабу Antigravity на другом компьютере в локальной сети."
+  },
+  "hubAddressLabel": {
+    "message": "Адрес хаба"
+  },
+  "hubAddressPlaceholder": {
+    "message": "127.0.0.1:8765 или 192.168.1.10:8765"
+  },
+  "pairCodeLabel": {
+    "message": "6-значный код сопряжения"
+  },
+  "pairCodePlaceholder": {
+    "message": "123456"
+  },
+  "pairButton": {
+    "message": "Связать"
+  },
+  "pairingStatus": {
+    "message": "Сопряжение…"
+  },
+  "pairErrorMissing": {
+    "message": "Укажите адрес хаба и 6-значный код сопряжения."
+  },
+  "pairErrorInvalidCode": {
+    "message": "Код сопряжения должен состоять из 6 цифр."
+  },
+  "pairErrorFailed": {
+    "message": "Ошибка сопряжения: $DETAIL$",
+    "placeholders": {
+      "detail": {
+        "content": "$1"
+      }
+    }
+  },
+  "statusConnected": {
+    "message": "Подключено"
+  },
+  "statusConnecting": {
+    "message": "Подключение…"
+  },
+  "statusDisconnected": {
+    "message": "Отключено"
+  },
+  "statusUnpaired": {
+    "message": "Отвязано"
+  },
+  "reconnectButton": {
+    "message": "Переподключить"
+  },
+  "forgetButton": {
+    "message": "Забыть"
+  },
+  "forgetConfirm": {
+    "message": "Ещё раз"
+  },
+  "permissionsDesc": {
+    "message": "Настройте, что агенты Antigravity могут просматривать и выполнять."
+  },
+  "toggleAllowed": {
+    "message": "Агенты могут управлять этим браузером"
+  },
+  "toggleAllowedDesc": {
+    "message": "Общий переключатель для всех операций автоматизации браузера."
+  },
+  "tabAccessLabel": {
+    "message": "Доступ агентов к вкладкам"
+  },
+  "tabAccessDesc": {
+    "message": "Ограничить агентов группой Antigravity, разрешёнными вкладками и сайтами или открыть доступ ко всем обычным вкладкам."
+  },
+  "tabAccessAgent": {
+    "message": "Вкладки агента, разрешённые вкладки и сайты"
+  },
+  "tabAccessAll": {
+    "message": "Все вкладки"
+  },
+  "toggleAllowChatTab": {
+    "message": "Разрешать вкладку, из которой вы спрашиваете в чате"
+  },
+  "toggleAllowChatTabDesc": {
+    "message": "Отправка сообщения из боковой панели открывает агентам доступ к этой вкладке на текущую сессию."
+  },
+  "allowedTabsHeading": {
+    "message": "Разрешённые вкладки"
+  },
+  "allowedTabsDesc": {
+    "message": "Отдельные вкладки, разрешённые на эту сессию браузера. Доступ снимается при закрытии вкладки."
+  },
+  "allowTabButton": {
+    "message": "Разрешить вкладку…"
+  },
+  "pickTabHeading": {
+    "message": "Выберите открытую вкладку"
+  },
+  "openTabsEmpty": {
+    "message": "Нет других открытых вкладок."
+  },
+  "allowedTabsEmpty": {
+    "message": "Отдельные вкладки пока не разрешены."
+  },
+  "removeTabButton": {
+    "message": "Убрать"
+  },
+  "menuAllowTab": {
+    "message": "Разрешить агентам эту вкладку"
+  },
+  "menuAllowTabAllHint": {
+    "message": "В разрешениях открыт доступ ко всем вкладкам"
+  },
+  "menuAllowTabRestrictedHint": {
+    "message": "Служебные страницы браузера и расширений нельзя разрешить"
+  },
+  "toggleAllowJs": {
+    "message": "Разрешить JavaScript"
+  },
+  "toggleAllowJsDesc": {
+    "message": "Разрешить агентам выполнять выражения JavaScript в доступных вкладках."
+  },
+  "approvedSitesHeading": {
+    "message": "Ваши одобренные сайты"
+  },
+  "approvedSitesDesc": {
+    "message": "Агенты смогут работать и с вашими вкладками этих доменов даже при ограничении группой Antigravity."
+  },
+  "approvedSitePlaceholder": {
+    "message": "localhost:3000 или example.com"
+  },
+  "addSiteButton": {
+    "message": "Добавить"
+  },
+  "approvedSitesEmpty": {
+    "message": "Одобренных сайтов пока нет."
+  },
+  "removeButton": {
+    "message": "Удалить"
+  },
+  "actionsHeading": {
+    "message": "Последние действия агента"
+  },
+  "actionsDesc": {
+    "message": "Недавние операции в браузере, выполненные подключёнными агентами."
+  },
+  "clearActionsButton": {
+    "message": "Очистить"
+  },
+  "actionsEmpty": {
+    "message": "Действий пока нет."
+  },
+  "shortcutsDesc": {
+    "message": "Сочетания клавиш для открытия боковой панели Antigravity Plus."
+  },
+  "shortcutHint": {
+    "message": "Изменить сочетание можно на странице быстрых клавиш расширений Chrome."
+  },
+  "shortcutNotSet": {
+    "message": "Не задано"
+  },
+  "openShortcutsButton": {
+    "message": "Открыть chrome://extensions/shortcuts"
+  },
+  "copyUrlButton": {
+    "message": "Копировать URL"
+  },
+  "shortcutsCopied": {
+    "message": "Скопировано chrome://extensions/shortcuts — вставьте адрес в строку браузера."
+  },
+  "optionsDesc": {
+    "message": "Внешний вид и поведение расширения в этом браузере."
+  },
+  "browserNameLabel": {
+    "message": "Имя этого браузера"
+  },
+  "browserNameDesc": {
+    "message": "Отображается в Antigravity, чтобы вы и агенты отличали браузеры."
+  },
+  "browserNamePlaceholder": {
+    "message": "например, Ноутбук Chrome"
+  },
+  "saveNameButton": {
+    "message": "Сохранить"
+  },
+  "savedHint": {
+    "message": "Сохранено"
+  },
+  "toggleNotifications": {
+    "message": "Уведомления о завершении задач"
+  },
+  "toggleNotificationsDesc": {
+    "message": "Показывать уведомление, когда агент завершил работу, задал вопрос или ждёт подтверждения."
+  },
+  "themeLabel": {
+    "message": "Тема"
+  },
+  "themeDesc": {
+    "message": "Тёмная, светлая или как в системе."
+  },
+  "themeSystem": {
+    "message": "Системная"
+  },
+  "themeDark": {
+    "message": "Тёмная"
+  },
+  "themeLight": {
+    "message": "Светлая"
+  },
+  "languageLabel": {
+    "message": "Язык"
+  },
+  "languageFollowsChrome": {
+    "message": "Автоматически следует языку интерфейса Chrome (English / Русский)."
+  },
+  "overlayWorking": {
+    "message": "Antigravity работает здесь"
+  },
+  "overlayStop": {
+    "message": "Стоп"
+  },
+  "overlayPaused": {
+    "message": "На паузе"
+  },
+  "overlayResume": {
+    "message": "Продолжить"
+  },
+  "updateReadyBanner": {
+    "message": "Обновление готово — нажмите «Обновить»"
+  },
+  "reloadButton": {
+    "message": "Обновить"
+  },
+  "openModeLabel": {
+    "message": "Где агенты открывают страницы"
+  },
+  "openModeDesc": {
+    "message": "Открывать страницы агента вкладкой в группе Antigravity текущего окна или в отдельном окне."
+  },
+  "openModeTab": {
+    "message": "Вкладкой в текущем окне"
+  },
+  "openModeWindow": {
+    "message": "В отдельном окне"
+  },
+  "stopTooltip": {
+    "message": "Остановить"
+  },
+  "statusStarting": {
+    "message": "Запускаю агента…"
+  },
+  "statusThinking": {
+    "message": "Думаю…"
+  },
+  "statusPageRead": {
+    "message": "Просматриваю страницу…"
+  },
+  "statusPageAct": {
+    "message": "Действую на странице…"
+  },
+  "statusReadFile": {
+    "message": "Читаю $TARGET$…",
+    "placeholders": {
+      "target": {
+        "content": "$1"
+      }
+    }
+  },
+  "statusReadGeneric": {
+    "message": "Читаю файл…"
+  },
+  "statusEditFile": {
+    "message": "Редактирую $TARGET$…",
+    "placeholders": {
+      "target": {
+        "content": "$1"
+      }
+    }
+  },
+  "statusEditGeneric": {
+    "message": "Редактирую файл…"
+  },
+  "statusCommand": {
+    "message": "Выполняю команду…"
+  },
+  "statusSearch": {
+    "message": "Ищу…"
+  },
+  "statusWeb": {
+    "message": "Ищу в интернете…"
+  },
+  "statusApproval": {
+    "message": "Жду подтверждения в Antigravity…"
+  },
+  "statusWorking": {
+    "message": "Работаю…"
+  },
+  "stepReadFile": {
+    "message": "Прочитал $TARGET$",
+    "placeholders": {
+      "target": {
+        "content": "$1"
+      }
+    }
+  },
+  "stepReadGeneric": {
+    "message": "Прочитал файл"
+  },
+  "stepEditFile": {
+    "message": "Изменил $TARGET$",
+    "placeholders": {
+      "target": {
+        "content": "$1"
+      }
+    }
+  },
+  "stepEditGeneric": {
+    "message": "Изменил файл"
+  },
+  "stepViewedPage": {
+    "message": "Посмотрел страницу"
+  },
+  "stepClicked": {
+    "message": "Нажал «$TARGET$»",
+    "placeholders": {
+      "target": {
+        "content": "$1"
+      }
+    }
+  },
+  "stepOpened": {
+    "message": "Открыл $TARGET$",
+    "placeholders": {
+      "target": {
+        "content": "$1"
+      }
+    }
+  },
+  "stepActedPage": {
+    "message": "Выполнил действие на странице"
+  },
+  "stepRanCommand": {
+    "message": "Выполнил команду"
+  },
+  "stepSearchedQuery": {
+    "message": "Искал «$TARGET$»",
+    "placeholders": {
+      "target": {
+        "content": "$1"
+      }
+    }
+  },
+  "stepSearched": {
+    "message": "Искал"
+  },
+  "stepSearchedWebQuery": {
+    "message": "Искал в интернете «$TARGET$»",
+    "placeholders": {
+      "target": {
+        "content": "$1"
+      }
+    }
+  },
+  "stepSearchedWeb": {
+    "message": "Искал в интернете"
+  },
+  "stepOther": {
+    "message": "Выполнил шаг"
+  },
+  "durationSec": {
+    "message": "$SEC$ с",
+    "placeholders": {
+      "sec": {
+        "content": "$1"
+      }
+    }
+  },
+  "durationMinSec": {
+    "message": "$MIN$ мин $SEC$ с",
+    "placeholders": {
+      "min": {
+        "content": "$1"
+      },
+      "sec": {
+        "content": "$2"
+      }
+    }
+  },
+  "stepCountOne": {
+    "message": "$COUNT$ шаг",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "stepCountFew": {
+    "message": "$COUNT$ шага",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "stepCountMany": {
+    "message": "$COUNT$ шагов",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "workedFor": {
+    "message": "Работал $DUR$",
+    "placeholders": {
+      "dur": {
+        "content": "$1"
+      }
+    }
+  },
+  "workspaceThisSite": {
+    "message": "Этот сайт · $SITE$",
+    "placeholders": {
+      "site": {
+        "content": "$1"
+      }
+    }
+  },
+  "workspaceProjectsGroup": {
+    "message": "Проекты"
+  },
+  "menuClearSite": {
+    "message": "Очистить разговоры этого сайта"
+  },
+  "clearSiteConfirmTitle": {
+    "message": "Очистить разговоры для $SITE$?",
+    "placeholders": {
+      "site": {
+        "content": "$1"
+      }
+    }
+  },
+  "clearSiteConfirmBody": {
+    "message": "Будут удалены треды чата для $SITE$ и разговоры Antigravity в папке этого сайта. Разговоры в ваших проектах останутся в Antigravity.",
+    "placeholders": {
+      "site": {
+        "content": "$1"
+      }
+    }
+  },
+  "clearAllSitesConfirmTitle": {
+    "message": "Очистить все разговоры о сайтах на $HUB$?",
+    "placeholders": {
+      "hub": {
+        "content": "$1"
+      }
+    }
+  },
+  "clearAllSitesConfirmBody": {
+    "message": "Будут удалены все треды чата о сайтах и разговоры Antigravity в папках сайтов на $HUB$. Разговоры в ваших проектах останутся в Antigravity.",
+    "placeholders": {
+      "hub": {
+        "content": "$1"
+      }
+    }
+  },
+  "cancelButton": {
+    "message": "Отмена"
+  },
+  "clearButton": {
+    "message": "Очистить"
+  },
+  "clearAllButton": {
+    "message": "Очистить всё"
+  },
+  "navSites": {
+    "message": "Сайты и разговоры"
+  },
+  "sitesSectionDesc": {
+    "message": "Каждый сайт получает свою папку для чатов в боковой панели. Очистка удаляет папку сайта и его разговоры в Antigravity."
+  },
+  "sitesEmpty": {
+    "message": "Пока нет разговоров о сайтах"
+  },
+  "sitesHubOffline": {
+    "message": "Хаб не в сети — список сайтов недоступен."
+  },
+  "sitesLoading": {
+    "message": "Загрузка сайтов…"
+  },
+  "sitesNoHubs": {
+    "message": "Хабов пока нет."
+  },
+  "convCountOne": {
+    "message": "$COUNT$ разговор",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "convCountFew": {
+    "message": "$COUNT$ разговора",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "convCountMany": {
+    "message": "$COUNT$ разговоров",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "decimalSep": {
+    "message": ","
+  },
+  "sizeBytes": {
+    "message": "$VAL$ Б",
+    "placeholders": {
+      "val": {
+        "content": "$1"
+      }
+    }
+  },
+  "sizeKB": {
+    "message": "$VAL$ КБ",
+    "placeholders": {
+      "val": {
+        "content": "$1"
+      }
+    }
+  },
+  "sizeMB": {
+    "message": "$VAL$ МБ",
+    "placeholders": {
+      "val": {
+        "content": "$1"
+      }
+    }
+  },
+  "sizeGB": {
+    "message": "$VAL$ ГБ",
+    "placeholders": {
+      "val": {
+        "content": "$1"
+      }
+    }
+  },
+  "relJustNow": {
+    "message": "только что"
+  },
+  "relMinOne": {
+    "message": "$COUNT$ минуту назад",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "relMinFew": {
+    "message": "$COUNT$ минуты назад",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "relMinMany": {
+    "message": "$COUNT$ минут назад",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "relHourOne": {
+    "message": "$COUNT$ час назад",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "relHourFew": {
+    "message": "$COUNT$ часа назад",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "relHourMany": {
+    "message": "$COUNT$ часов назад",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "relDayOne": {
+    "message": "$COUNT$ день назад",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "relDayFew": {
+    "message": "$COUNT$ дня назад",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "relDayMany": {
+    "message": "$COUNT$ дней назад",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "clearedSummaryOne": {
+    "message": "Удалён $COUNT$ разговор · освобождено $SIZE$",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      },
+      "size": {
+        "content": "$2"
+      }
+    }
+  },
+  "clearedSummaryFew": {
+    "message": "Удалено $COUNT$ разговора · освобождено $SIZE$",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      },
+      "size": {
+        "content": "$2"
+      }
+    }
+  },
+  "clearedSummaryMany": {
+    "message": "Удалено $COUNT$ разговоров · освобождено $SIZE$",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      },
+      "size": {
+        "content": "$2"
+      }
+    }
+  },
+  "clearedKept": {
+    "message": "оставлено: $COUNT$",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  }
+}

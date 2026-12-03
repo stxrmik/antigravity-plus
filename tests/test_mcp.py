@@ -53,10 +53,14 @@ EXPECTED_TOOLS = [
     "ui_check",
     "mobile_ui",
     "mobile_act",
+    "browser_list",
+    "browser_page",
+    "browser_act",
 ]
-MUTATING_TOOLS = {"lsp_rename", "mobile_act"}
+MUTATING_TOOLS = {"lsp_rename", "mobile_act", "browser_act"}
 DESTRUCTIVE_TOOLS = {"lsp_rename"}  # apply=true rewrites files
-OPEN_WORLD_TOOLS = {"git_state", "ci_status", "ci_failure_logs", "deps_audit", "ui_check", "mobile_act"}
+OPEN_WORLD_TOOLS = {"git_state", "ci_status", "ci_failure_logs", "deps_audit", "ui_check", "mobile_act",
+                    "browser_list", "browser_page", "browser_act"}
 MAX_OUT = 60000  # mcp/server.py's limit on one tool result
 
 ok = True
@@ -219,7 +223,7 @@ r_list = subprocess.run(
     timeout=15,
 )
 check(
-    "server.py --list prints all 19 tool names",
+    "server.py --list prints all 22 tool names",
     r_list.returncode == 0 and r_list.stdout.strip().splitlines() == EXPECTED_TOOLS,
     (r_list.returncode, r_list.stdout, r_list.stderr),
 )
@@ -355,10 +359,10 @@ try:
         mob_ui_acts == ["devices", "project", "ui", "shot", "logs"]
         and mob_act_acts == ["boot", "run", "tap", "swipe", "type", "key", "open", "wait"]
         and check_files.get("maxItems") == 50
-        and "tools (19)" in str(res_24.get("instructions") or "")
+        and "tools (22)" in str(res_24.get("instructions") or "")
         and "BypassSandbox" in str((by_name.get("mobile_act") or {}).get("description"))
     )
-    check("tools/list validates schema & annotations for all 19 tools", schema_ok, listed)
+    check("tools/list validates schema & annotations for all 22 tools", schema_ok, listed)
 
     # a lone UTF-16 surrogate (what JavaScript's JSON.stringify sends for one) still gets an answer, as an escape
     cli.send_raw(b'{"jsonrpc":"2.0","id":"\\ud800","method":"ping"}\n')
@@ -1200,6 +1204,45 @@ try:
         and m_logs["argv"] == ["logs", "com.example.demo", "--ios", "--last=5m", "--all"],
         (m_dev, m_prj, m_ui, m_shot, m_logs),
     )
+
+    # browser_* shim test (separate server with browser.py installed)
+    b_plug = os.path.join(SP, "mock-browser-plugin")
+    for rel in ("plugin.json", "mcp/server.py", "hooks/compat.py"):
+        src = os.path.join(PLUGIN, *rel.split("/"))
+        dst = os.path.join(b_plug, *rel.split("/"))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(src, dst)
+    shot_file = os.path.join(SP, "mock-shot.jpg")
+    with open(shot_file, "wb") as sf:
+        sf.write(b"\xff\xd8\xff\xe0MOCKJPEG\xff\xd9")
+    BSHIM = (
+        "import json, sys\n"
+        "args = sys.argv[1:]\n"
+        "if args and args[0] == 'ensure': sys.exit(0)\n"
+        f"if '--shot' in args: print(json.dumps({{'ok': True, 'path': {shot_file!r}, 'argv': args}}))\n"
+        "else: print(json.dumps({'ok': True, 'argv': args}))\n"
+    )
+    write(os.path.join(b_plug, "skills", "browser", "scripts", "browser.py"), BSHIM)
+    cli_b = McpClient(os.path.join(b_plug, "mcp", "server.py"))
+    try:
+        cli_b.initialize()
+        bl = [t["name"] for t in (cli_b.request("tools/list").get("result") or {}).get("tools", [])]
+        check("tools/list includes browser_list, browser_page, browser_act",
+              bl == ["quota", "browser_list", "browser_page", "browser_act"], bl)
+        e1, t1, _ = cli_b.call_tool("browser_list", {})
+        e2, t2, r2 = cli_b.call_tool("browser_page", {"action": "shot", "browser": "b2", "full": True})
+        e3, t3, _ = cli_b.call_tool("browser_act", {"action": "open", "browser": "remote", "url": "http://localhost:5173", "force": True})
+        c2 = (r2.get("result") or {}).get("content") or []
+        has_img = any(isinstance(c, dict) and c.get("type") == "image" and c.get("mimeType") == "image/jpeg" for c in c2)
+        check(
+            "browser_list, browser_page (with JPEG image block), and browser_act forward flags",
+            not e1 and json.loads(t1)["argv"] == ["list", "--json"]
+            and not e2 and has_img and "--shot" in json.loads(t2)["argv"] and "--full" in json.loads(t2)["argv"]
+            and not e3 and json.loads(t3)["argv"] == ["act", "--browser", "remote", "open", "http://localhost:5173", "--force", "--json"],
+            (e1, t1, e2, c2, e3, t3),
+        )
+    finally:
+        cli_b.close()
 
     # mobile_act: all 8 actions
     a_boot = call_mock("mobile_act", {"action": "boot", "workspace": MOB_PROJ, "platform": "ios", "device": "iPhone 17"})

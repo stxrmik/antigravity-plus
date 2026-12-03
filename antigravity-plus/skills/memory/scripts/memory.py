@@ -61,7 +61,8 @@ DEFAULTS = {"autoMemory": True, "shareWithClaudeCode": True, "recentConversation
             # many heavy processes (heavyPrograms, by executable name) agents may run at once (0: any number)
             "agentPriority": "normal", "heavyMax": 0,
             "heavyPrograms": ["ffmpeg", "blender", "HandBrakeCLI", "x264", "x265", "SvtAv1EncApp", "aomenc", "rav1e",
-                              "xcodebuild", "gradle", "gradlew"]}
+                              "xcodebuild", "gradle", "gradlew"],
+            "browserHub": {"lan": False, "port": 8765, "rewriteLocalhost": True, "default": None, "chat": True}}
 PRIORITIES = ("normal", "below_normal", "idle")  # agentPriority
 HEAVY_MAX = 64                                    # heavyMax at most
 PROGRAM_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")  # one name in heavyPrograms
@@ -86,12 +87,28 @@ LINK = re.compile(r"\]\(<?([^)<>\s]+?\.md)>?\)")
 # ─────────────────────────────── settings & locations ───────────────────────────────
 
 def settings() -> dict:
-    s = {k: list(v) if isinstance(v, list) else v for k, v in DEFAULTS.items()}  # a caller may change its copy
+    s = {k: list(v) if isinstance(v, list) else (dict(v) if isinstance(v, dict) else v) for k, v in DEFAULTS.items()}
     try:
         with open(SETTINGS, encoding="utf-8") as f:
             d = json.load(f)
         if isinstance(d, dict):
-            s.update({k: d[k] for k, v in DEFAULTS.items() if type(d.get(k)) is type(v)})
+            for k, v in DEFAULTS.items():
+                if k == "browserHub" and isinstance(d.get(k), dict):
+                    bh = dict(v)
+                    raw_bh = d[k]
+                    if isinstance(raw_bh.get("lan"), bool):
+                        bh["lan"] = raw_bh["lan"]
+                    if isinstance(raw_bh.get("port"), int) and not isinstance(raw_bh.get("port"), bool) and 0 <= raw_bh["port"] < 65536:
+                        bh["port"] = raw_bh["port"]
+                    if isinstance(raw_bh.get("rewriteLocalhost"), bool):
+                        bh["rewriteLocalhost"] = raw_bh["rewriteLocalhost"]
+                    if raw_bh.get("default") is None or isinstance(raw_bh.get("default"), str):
+                        bh["default"] = raw_bh["default"]
+                    if isinstance(raw_bh.get("chat"), bool):
+                        bh["chat"] = raw_bh["chat"]
+                    s[k] = bh
+                elif type(d.get(k)) is type(v):
+                    s[k] = d[k]
     except (OSError, ValueError):
         pass
     s.update(modules_off())
@@ -658,11 +675,27 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "update-check": "updateCheck", "auto-update": "autoUpdate", "quota-hints": "quotaHints",
                 "ui-notices": "uiNotices", "agent-priority": "agentPriority", "heavy-max": "heavyMax",
                 "heavy-programs": "heavyPrograms"}
+        bh_keys = {"browser-lan", "browser-port", "browser-rewrite-localhost", "browser-default", "browser-chat"}
         p = a.pairs
         if len(p) % 2:
             ap.error("config takes pairs: <key> <value>")
-        changes = {}
+        changes: Dict[str, object] = {}
+        bh_changes: Dict[str, object] = {}
         for k, v in zip(p[::2], p[1::2]):
+            if k in bh_keys:
+                if k == "browser-lan" and v in ("on", "off"):
+                    bh_changes["lan"] = v == "on"
+                elif k == "browser-chat" and v in ("on", "off"):
+                    bh_changes["chat"] = v == "on"
+                elif k == "browser-rewrite-localhost" and v in ("on", "off"):
+                    bh_changes["rewriteLocalhost"] = v == "on"
+                elif k == "browser-port" and v.isdigit() and 0 <= int(v) < 65536:
+                    bh_changes["port"] = int(v)
+                elif k == "browser-default":
+                    bh_changes["default"] = None if v.lower() in ("none", "off", "") else v
+                else:
+                    ap.error(f"bad setting: {k} {v}")
+                continue
             key = keys.get(k)
             if key in ("agentPriority", "heavyMax", "heavyPrograms"):
                 value, why = limit_value(key, v)
@@ -680,7 +713,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                          "speed-hints on|off, fact-checks on|off, objective-answers on|off, auto-ci on|off, "
                          "git-checks on|off, lsp-checks on|off, update-check on|off, auto-update on|off, "
                          "quota-hints on|off, ui-notices on|off, agent-priority normal|below_normal|idle, "
-                         "heavy-max N, heavy-programs NAME,NAME…|default)")
+                         "heavy-max N, heavy-programs NAME,NAME…|default, browser-lan on|off, browser-port N, "
+                         "browser-rewrite-localhost on|off, browser-default ID|none, browser-chat on|off)")
+        if bh_changes:
+            bh_cur = dict(settings().get("browserHub") or DEFAULTS["browserHub"])
+            bh_cur.update(bh_changes)
+            changes["browserHub"] = bh_cur
         s = save_settings(**changes) if changes else settings()
         print(json.dumps(s, ensure_ascii=False, indent=2))
     return 0

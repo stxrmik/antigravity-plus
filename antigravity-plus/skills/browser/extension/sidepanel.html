@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="panelTitle">Antigravity Plus</title>
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <div class="panel-shell">
+    <!-- Top Header -->
+    <header class="panel-header">
+      <div class="brand">
+        <img src="icons/logo.svg" alt="" class="brand-icon">
+        <span class="brand-name" data-i18n="panelTitle">Antigravity Plus</span>
+        <span id="headerDot" class="dot dot-disconnected" title=""></span>
+      </div>
+      <div class="header-actions">
+        <button id="historyBtn" type="button" class="icon-btn" data-i18n-title="historyTooltip" title="History" aria-label="History">
+          <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+        </button>
+        <button id="newChatBtn" type="button" class="icon-btn" data-i18n-title="newChatTooltip" title="New chat" aria-label="New chat">
+          <svg viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+        </button>
+        <div class="menu-anchor">
+          <button id="moreBtn" type="button" class="icon-btn" data-i18n-title="moreTooltip" title="Menu" aria-label="Menu">
+            <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
+          </button>
+          <div id="moreMenu" class="popover popover-right hidden" role="menu">
+            <button id="menuAllowTab" type="button" class="menu-item menu-item-toggle" role="menuitemcheckbox" aria-checked="false">
+              <span class="menu-item-label" data-i18n="menuAllowTab">Let agents use this tab</span>
+              <span id="menuAllowTabSwitch" class="mini-switch" aria-hidden="true"></span>
+            </button>
+            <div class="menu-divider" role="separator"></div>
+            <button id="menuSettings" type="button" class="menu-item" role="menuitem" data-i18n="menuSettings">Settings</button>
+            <button id="menuClearSite" type="button" class="menu-item menu-item-danger" role="menuitem" data-i18n="menuClearSite">Clear this site's conversations</button>
+            <button id="menuReconnect" type="button" class="menu-item hidden" role="menuitem" data-i18n="reconnectButton">Reconnect</button>
+            <button id="menuDisconnect" type="button" class="menu-item menu-item-danger" role="menuitem" data-i18n="menuDisconnect">Disconnect</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- History Drawer -->
+    <aside id="historyDrawer" class="history-drawer hidden">
+      <div class="drawer-head">
+        <span class="drawer-title" data-i18n="historyHeading">Conversations</span>
+        <button id="closeHistoryBtn" type="button" class="icon-btn" aria-label="Close">
+          <svg viewBox="0 0 24 24"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="historyList" class="history-list"></div>
+    </aside>
+
+    <!-- Connection Banner (shown when no hub connected) -->
+    <div id="connBanner" class="conn-banner hidden">
+      <div class="conn-banner-text">
+        <span class="dot dot-disconnected"></span>
+        <span id="connBannerMsg" data-i18n="hubBannerDisconnected">Not connected to an Antigravity hub.</span>
+      </div>
+      <div class="conn-banner-actions">
+        <button id="bannerFindBtn" type="button" class="btn btn-sm btn-primary" data-i18n="findButton">Find</button>
+        <button id="bannerPairBtn" type="button" class="btn btn-sm" data-i18n="pairDeviceButton">Pair a device</button>
+      </div>
+    </div>
+
+    <!-- Extension Update Banner (shown when permanent folder holds a newer version) -->
+    <div id="updateBanner" class="update-banner hidden">
+      <span id="updateBannerMsg" class="update-banner-text" data-i18n="updateReadyBanner">Update ready — press Reload</span>
+      <button id="reloadExtBtn" type="button" class="btn btn-sm btn-primary" data-i18n="reloadButton">Reload</button>
+    </div>
+
+    <!-- Clear Result Toast -->
+    <div id="clearToast" class="clear-toast hidden" role="status" aria-live="polite"></div>
+
+    <!-- Main Message Area -->
+    <main id="chatScroll" class="chat-scroll">
+      <!-- Empty State -->
+      <section id="emptyState" class="empty-state">
+        <div class="empty-emblem">
+          <img src="icons/logo.svg" alt="" class="empty-icon">
+        </div>
+        <h1 class="empty-title" data-i18n="emptyHeading">Ask Antigravity about this page</h1>
+        <p class="empty-sub" data-i18n="emptySubheading">Inspect errors, summarize content, or let an agent test flows right from Chrome.</p>
+        <div class="suggestion-grid">
+          <button type="button" class="suggestion-chip" data-chip="chipCheckErrors" data-i18n="chipCheckErrors">Check this page for errors</button>
+          <button type="button" class="suggestion-chip" data-chip="chipSummarize" data-i18n="chipSummarize">Summarize this page</button>
+          <button type="button" class="suggestion-chip" data-chip="chipFixLayout" data-i18n="chipFixLayout">Fix the layout bug I see here</button>
+          <button type="button" class="suggestion-chip" data-chip="chipTestSignup" data-i18n="chipTestSignup">Test the sign-up form</button>
+        </div>
+      </section>
+
+      <!-- Messages List -->
+      <section id="messagesList" class="messages-list hidden"></section>
+
+      <!-- Live status: one element for the whole session, never rebuilt, so its shimmer runs without restarts -->
+      <div id="liveStatus" class="live-status hidden" role="status" aria-live="polite">
+        <span id="liveStatusText" class="live-status-text"></span>
+        <span class="live-status-sep">·</span>
+        <span id="liveStatusTimer" class="live-status-timer"></span>
+      </div>
+    </main>
+
+    <!-- Bottom Composer -->
+    <footer class="composer-wrap">
+      <div id="attachStrip" class="attach-strip hidden"></div>
+      <div class="composer-card">
+        <textarea id="composerInput" rows="1" class="composer-input"
+                  data-i18n-placeholder="composerPlaceholder"
+                  placeholder="Ask Antigravity…"></textarea>
+        <div class="composer-bar">
+          <div class="composer-left">
+            <!-- Attach (+) Menu -->
+            <div class="menu-anchor">
+              <button id="attachBtn" type="button" class="chip-btn chip-icon" data-i18n-title="attachTooltip" title="Attach context" aria-label="Attach context">+</button>
+              <div id="attachMenu" class="popover popover-up hidden" role="menu">
+                <button id="attachShotBtn" type="button" class="menu-item" role="menuitem" data-i18n="attachScreenshotMenu">Attach screenshot of current tab</button>
+                <button id="attachSelBtn" type="button" class="menu-item" role="menuitem" data-i18n="attachSelectionMenu">Attach selected text</button>
+              </div>
+            </div>
+
+            <!-- Target (Machine / Engine / Workspace) Chip -->
+            <div class="menu-anchor">
+              <button id="targetChip" type="button" class="chip-btn" title="">
+                <span class="chip-dot dot dot-connected" id="targetDot"></span>
+                <span id="targetLabel" class="chip-label">This computer</span>
+              </button>
+              <div id="targetPopover" class="popover popover-up popover-wide hidden">
+                <div class="pop-section">
+                  <div class="pop-label" data-i18n="targetMachineLabel">Machine</div>
+                  <div id="hubPicker" class="pop-options"></div>
+                </div>
+                <div class="pop-section">
+                  <div class="pop-label" data-i18n="targetEngineLabel">Engine</div>
+                  <div id="enginePicker" class="pop-segmented"></div>
+                </div>
+                <div class="pop-section">
+                  <div class="pop-label" data-i18n="targetWorkspaceLabel">Workspace</div>
+                  <select id="workspaceSelect" class="pop-select"></select>
+                </div>
+              </div>
+            </div>
+
+            <!-- Model Selector (plain muted text with chevron) -->
+            <div class="menu-anchor">
+              <button id="modelChip" type="button" class="model-btn">
+                <span id="modelLabel" class="chip-label">Standard</span>
+                <svg class="model-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+              </button>
+              <div id="modelPopover" class="popover popover-up popover-wide hidden">
+                <div class="pop-section">
+                  <div class="pop-label" data-i18n="modelTiersLabel">Tiers</div>
+                  <div id="tierPicker" class="pop-options"></div>
+                </div>
+                <div id="liveModelsSection" class="pop-section hidden">
+                  <div class="pop-label" data-i18n="modelLiveLabel">Models</div>
+                  <div id="liveModelPicker" class="pop-options"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <button id="sendBtn" type="button" class="send-btn" data-i18n-title="sendTooltip" title="Send" aria-label="Send">
+            <svg id="sendIcon" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
+            <svg id="stopIcon" class="hidden" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></svg>
+          </button>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Confirm Dialog -->
+    <div id="confirmModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+      <div class="modal-dialog">
+        <h2 id="confirmTitle" class="modal-title"></h2>
+        <p id="confirmBody" class="modal-body"></p>
+        <div class="modal-actions">
+          <button id="confirmCancelBtn" type="button" class="btn btn-sm" data-i18n="cancelButton">Cancel</button>
+          <button id="confirmOkBtn" type="button" class="btn btn-sm btn-danger" data-i18n="clearButton">Clear</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="sidepanel.js"></script>
+</body>
+</html>

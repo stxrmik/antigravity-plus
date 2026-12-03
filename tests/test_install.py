@@ -138,6 +138,70 @@ explorer = open(os.path.join(DEST, "agents", "explorer.md"), encoding="utf-8").r
 check("with it they keep it (without the marker), and the /lsp skill, rule and settings come along", r.returncode == 0
       and "lsp.py" in explorer and "needs:" not in explorer and "LSP.md" in listing("rules") and "lsp" in listing("skills")
       and "lspChecks" not in choice()["off"], (explorer[-900:], listing("rules"), choice()))
+r = install("--modules", "core,browser", "--lang", "en")
+ext_src = os.path.join(PLUGIN, "skills", "browser", "extension")
+ext_dst = os.path.join(DEST, "skills", "browser", "extension")
+ext_files = [os.path.relpath(os.path.join(dp, f), ext_src) for dp, _, fs in os.walk(ext_src) for f in fs if not f.endswith(".pyc")]
+ext_intact = (
+    os.path.isdir(ext_dst)
+    and bool(ext_files)
+    and all(os.path.isfile(os.path.join(ext_dst, rel)) and open(os.path.join(ext_src, rel), "rb").read() == open(os.path.join(ext_dst, rel), "rb").read() for rel in ext_files)
+)
+check("module browser copies skills/browser/extension/ intact without corrupting files",
+      r.returncode == 0 and "browser" in listing("skills") and ext_intact, (r.returncode, len(ext_files), ext_intact))
+perm_ext = os.path.join(HOME, ".gemini", "antigravity-plus", "browser", "extension")
+perm_intact = (
+    os.path.isdir(perm_ext)
+    and all(os.path.isfile(os.path.join(perm_ext, rel))
+            and open(os.path.join(ext_src, rel), "rb").read() == open(os.path.join(perm_ext, rel), "rb").read()
+            for rel in ext_files)
+)
+check("module browser mirrors extension into permanent ~/.gemini/antigravity-plus/browser/extension/",
+      perm_intact, perm_ext)
+st_before = os.stat(perm_ext)
+stale_ext = os.path.join(perm_ext, "stale-old-file.js")
+open(stale_ext, "w", encoding="utf-8").write("// stale\n")
+missing_ext = os.path.join(perm_ext, "i18n.js")
+if os.path.exists(missing_ext):
+    os.remove(missing_ext)
+with open(os.path.join(perm_ext, "manifest.json"), "rb") as held_fh:
+    r = install("--modules", "core,browser", "--lang", "en")
+    st_after = os.stat(perm_ext)
+check("second install keeps the exact same permanent extension dir in place, drops stale and restores missing files",
+      r.returncode == 0 and st_before.st_ino == st_after.st_ino and st_before.st_ctime_ns == st_after.st_ctime_ns
+      and not os.path.exists(stale_ext) and os.path.isfile(missing_ext),
+      (r.returncode, st_before.st_ino, st_after.st_ino, os.path.exists(stale_ext), os.path.isfile(missing_ext)))
+r = install("--modules", "core", "--lang", "en")
+check("reinstall without browser module keeps the permanent extension folder",
+      r.returncode == 0 and os.path.isfile(os.path.join(perm_ext, "manifest.json")), r.stdout[-300:])
+r = install("--uninstall")
+check("--uninstall without --purge keeps the permanent extension folder",
+      r.returncode == 0 and os.path.isfile(os.path.join(perm_ext, "manifest.json")), r.stdout[-300:])
+r = install("--modules", "core,browser", "--lang", "en")
+browser_sc_path = os.path.join(DEST, "sidecars", "browser", "sidecar.json")
+browser_sc = json.load(open(browser_sc_path, encoding="utf-8")) if os.path.isfile(browser_sc_path) else {}
+check("module browser installs sidecars/browser/sidecar.json (without usage sidecar) and rewrites python3",
+      os.path.isfile(browser_sc_path) and not os.path.isdir(os.path.join(DEST, "sidecars", "usage"))
+      and browser_sc.get("command") == ("py" if os.name == "nt" else "python3")
+      and "../../skills/browser/scripts/browser.py" in (browser_sc.get("args") or [])
+      and browser_sc.get("has_web_ui") is False, browser_sc)
+vendor_delegate = os.path.join(DEST, "skills", "browser", "scripts", "vendor", "delegate.py")
+check("module browser installs vendor copy of delegate.py for agchat",
+      os.path.isfile(vendor_delegate), vendor_delegate)
+tmp_sc = os.path.join(SP, "sc-win")
+os.makedirs(os.path.join(tmp_sc, "sidecars", "browser"), exist_ok=True)
+os.makedirs(os.path.join(tmp_sc, "sidecars", "usage"), exist_ok=True)
+shutil.copyfile(os.path.join(PLUGIN, "sidecars", "browser", "sidecar.json"),
+                os.path.join(tmp_sc, "sidecars", "browser", "sidecar.json"))
+shutil.copyfile(os.path.join(PLUGIN, "sidecars", "usage", "sidecar.json"),
+                os.path.join(tmp_sc, "sidecars", "usage", "sidecar.json"))
+inst_mod.write_sidecars(tmp_sc, "py -3 -X utf8")
+win_bsc = json.load(open(os.path.join(tmp_sc, "sidecars", "browser", "sidecar.json"), encoding="utf-8"))
+win_usc = json.load(open(os.path.join(tmp_sc, "sidecars", "usage", "sidecar.json"), encoding="utf-8"))
+check("write_sidecars rewrites python3 sidecar for Windows and leaves node sidecar untouched",
+      win_bsc["command"] == "py"
+      and win_bsc["args"] == ["-3", "-X", "utf8", "../../skills/browser/scripts/browser.py", "hub", "run"]
+      and win_usc["command"] == "node", (win_bsc, win_usc))
 r = install("--modules", "core,nonsense")
 check("an unknown module is refused", r.returncode != 0 and "Unknown module(s): nonsense" in (r.stdout + r.stderr), r.stdout + r.stderr)
 # a module that waits for its tool: the bridge chosen without Claude Code, added by the update after it appears
@@ -158,6 +222,7 @@ check("--demo without a terminal: plain, exit 0, nothing installed or changed", 
       and "Demo: nothing is installed" in r.stdout and choice() == c_before_demo, r.stdout[-300:] + r.stderr[-300:])
 r = install("--uninstall", "--purge")
 check("uninstall removes it", r.returncode == 0 and not os.path.exists(DEST), r.stdout)
+check("--uninstall --purge removes the permanent extension folder too", not os.path.exists(perm_ext), perm_ext)
 check("…but never another skill of that name", os.path.isfile(os.path.join(SKILL, "SKILL.md")))
 print("ALL OK" if ok else "FAILURES")
 sys.exit(0 if ok else 1)

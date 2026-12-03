@@ -21,7 +21,7 @@
 
 ---
 
-Один плагин: 36 команд, 7 субагентов, 6 хуков, встроенный MCP-сервер (19 инструментов) и правила работы — плюс двусторонний мост
+Один плагин: 37 команд, 7 субагентов, 6 хуков, встроенный MCP-сервер (22 инструмента) и правила работы — плюс двусторонний мост
 с Claude Code (Claude Code ↔ Antigravity). Ставится одной командой — целиком или по модулям, которые вы выбираете
 при установке; на странице плагинов Antigravity включается и выключается целиком. Только стандартная библиотека
 Python, без зависимостей.
@@ -85,7 +85,7 @@ cd antigravity-plus
 
 | Модуль | Что даёт | В контексте | Нужно |
 |---|---|---|---|
-| Основа | guard (`overwrite` автофиксы, AST SSH-проверки), контекст проекта, указания после сжатия и для Orchestrator, `user_markdown`-уведомления без токенов, правила, встроенный MCP (19 инструментов: `lsp_*`, `ci_*`, `deps_audit`, `ui_check`, `mobile_*`, `memory_search`, `git_state`, `quota`), `/init`, `/remember`, `/settings`, `/doctor`, `/hooks`, `/update` | ≈5 400 | обязательна |
+| Основа | guard (`overwrite` автофиксы, AST SSH-проверки), контекст проекта, указания после сжатия и для Orchestrator, `user_markdown`-уведомления без токенов, правила, встроенный MCP (22 инструмента: `lsp_*`, `ci_*`, `deps_audit`, `ui_check`, `mobile_*`, `browser_*`, `memory_search`, `git_state`, `quota`), `/init`, `/remember`, `/settings`, `/doctor`, `/hooks`, `/update` | ≈5 400 | обязательна |
 | Качество | проверка каждой правки, агент не бросает задачу, проверка планов Orchestrator, `/review`, `/security-review`, `/simplify`, `/deps`, `/diff-cover`, `/perf`, 4 субагента | ≈1 050 | — |
 | Факты и честные ответы | отчёт сверяется с тем, что было (включая замеры `/perf`); возражение — повод проверить | ≈1 500 | — |
 | Память | автопамять (общая с Claude Code), `/memory`, `/handoff`, недавние разговоры | ≈1 500 | — |
@@ -95,6 +95,7 @@ cd antigravity-plus
 | Навигация по коду (LSP) | `/lsp`: определения, все места использования, кто вызывает, типы, ошибки типов после правки | ≈600 | языковой сервер: pyright, sourcekit-lsp, kotlin-lsp… |
 | Деплой, БД и окружение | `/deploy`, `/db` (безопасный schema/`EXPLAIN` и анализ миграций), `/env` (`.env` и неблокирующий чек Docker) | ≈350 | — |
 | Веб-интерфейс | `/ui-check` | ≈150 | Chrome, Chromium, Edge или Brave |
+| Браузер в локальной сети | `/browser`: управление реальным Chrome на этом ПК или другом устройстве в LAN (`browser_*`) | ≈200 | Chrome, Chromium, Edge или Brave |
 | Мобильные приложения | `/mobile` | ≈250 | Xcode и/или Android SDK |
 | Расход токенов, панель и отчёты | `/usage`, боковая панель 2.0 «Центр управления», `/context`, `/insights`, `/standup`, `/export`, `/schedule-task` | ≈550 | — |
 | Мост Claude Code ↔ Antigravity | навык `antigravity` для Claude Code и `/claude` в Antigravity | ≈50 | Claude Code |
@@ -173,7 +174,7 @@ cd antigravity-plus
   нативный **Swarm** (`swarm` + `swarm_wait`, отдельные рабочие копии `workspace:"share"`, перенос диффа до `kill`).
 
 ### 🔌 Встроенный MCP-сервер (`antigravity-plus_tools`)
-- Плагин сам поднимает stdio MCP-сервер (`mcp/server.py`) с **19 типизированными инструментами**, чтобы даже
+- Плагин сам поднимает stdio MCP-сервер (`mcp/server.py`) с **22 типизированными инструментами**, чтобы даже
   лёгкие модели не ошибались в кавычках и путях с пробелами: `lsp_def`, `lsp_refs`, `lsp_calls`, `lsp_hover`,
   `lsp_impl`, `lsp_type`, `lsp_symbols`, `lsp_find`, `lsp_check`, `lsp_rename` (предпросмотр по умолчанию),
   `ci_status`, `ci_failure_logs`, `deps_audit`, `ui_check`, `mobile_ui`, `mobile_act`, `memory_search`, `git_state`, `quota`.
@@ -776,6 +777,31 @@ Antigravity может спрашивать и сам.
 </details>
 
 <details>
+<summary><b>🌐 /browser — управление реальным Chrome на этом компьютере и в локальной сети</b></summary>
+
+Локальный фоновый хаб (`browser.py`) и расширение Chrome (Manifest V3) дают агентам управлять настоящим Chrome — как на
+этом компьютере (`local`), так и на другом устройстве в LAN (`remote`, с его IP и именем): открывать URL, читать дерево
+элементов (`[r12]`), кликать, вводить текст, нажимать клавиши, снимать скриншоты (`shots/`), смотреть консоль и сеть.
+
+- **Установка расширения:** локально — `chrome://extensions` → Developer mode → Load unpacked → постоянная папка
+  `~/.gemini/antigravity-plus/browser/extension` (Windows: `%USERPROFILE%\.gemini\antigravity-plus\browser\extension`;
+  путь печатает `browser.py extension`). Обновления плагина обновляют папку на месте, поэтому Chrome не теряет расширение —
+  достаточно нажать «Обновить» (Reload). На другом устройстве — после `browser.py lan on` откройте `http://<IP_хаба>:8765/`,
+  скачайте `extension.zip` и загрузите.
+- **Сопряжение:** `browser.py pair` выдаёт одноразовый 6-значный код (10 минут); `browser.py lan on|off` включает или
+  выключает прослушивание `0.0.0.0` (решает только пользователь; `guard.py` всегда спрашивает подтверждение).
+- **`localhost` на удалённом устройстве:** при `open` для `remote`-браузера `localhost:PORT` автоматически переписывается
+  на IP хаба; если дев-сервер слушает только `127.0.0.1`, хаб предупреждает запустить его на `0.0.0.0` (или `--force`).
+- **Чат в боковой панели:** значок расширения открывает чат с агентами Antigravity (Desktop или CLI) прямо на странице:
+  агент видит адрес вкладки, может её прочитать и действовать в ней, а пока он работает — страница светится, в чате идёт
+  статус с таймером. У каждого сайта своя рабочая папка `~/.gemini/antigravity-plus/browser-sites/<домен или IP>/`
+  (создаётся при первом разговоре), поэтому вопрос о странице не попадает в ваш проект; другой проект можно выбрать в
+  чате. Настройки расширения → «Сайты и разговоры» показывают папки и очищают их вместе с разговорами Antigravity.
+- **MCP-инструменты:** `browser_list`, `browser_page` (включая скриншот картинкой), `browser_act`.
+
+</details>
+
+<details>
 <summary><b>🔄 /ci, 🚢 /deploy, 🖼 /ui-check, 📋 /standup, 🪝 /hooks</b></summary>
 
 - **`/ci`** — отслеживает GitHub Actions (`gh`) и GitLab CI (`glab`): `detect` находит воркфлоу и проверяет авторизацию,
@@ -935,7 +961,7 @@ JSON, что и Antigravity. CI прогоняет их на macOS, Linux и Win
 ```
 antigravity-plus/
 ├── plugin.json, hooks.json, mcp_config.json, assets/logo.svg
-├── mcp/server.py                   # stdio MCP-сервер (19 инструментов: lsp_*, ci_*, deps_audit, ui_check, mobile_*, …)
+├── mcp/server.py                   # stdio MCP-сервер (22 инструмента: lsp_*, ci_*, deps_audit, ui_check, mobile_*, browser_*, …)
 ├── hooks/       session_start  instructions  guard  check_edit  memory_sync  stop
 │                conversation (сообщения пользователя, полный доступ)  checks (проверки, секреты)
 │                coord (несколько агентов, diff)  parallel (фоновая работа, Swarm)  speed (песочница, контекст, ошибки)
@@ -949,7 +975,7 @@ antigravity-plus/
 ├── rules/OBJECTIVE.md              # объективные ответы: проверять, прежде чем соглашаться
 ├── agents/      explorer  researcher  worker  code-reviewer  security-auditor  debugger  test-writer
 ├── sidecars/usage/                 # боковая панель 2.0 «Центр управления» (usage + status.py)
-└── skills/      36 команд: db env diff-cover perf pr-comments schedule-task deps release context insights claude …
+└── skills/      37 команд: browser db env diff-cover perf pr-comments schedule-task deps release context insights claude …
 claude-code/skills/antigravity/     # навык Claude Code: SKILL.md + scripts/delegate.py (задачи → Antigravity)
 install.py, install.sh, install.cmd # установщик для всех систем
 modules.py                          # модули: что в каждом, подробные описания, что выключить без него

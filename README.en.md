@@ -21,7 +21,7 @@ every edit checked · an agent that finishes the job
 
 ---
 
-One plugin: 36 commands, 7 subagents, 6 hooks, a 19-tool bundled MCP server and working rules — plus a two-way bridge with
+One plugin: 37 commands, 7 subagents, 6 hooks, a 22-tool bundled MCP server and working rules — plus a two-way bridge with
 Claude Code (Claude Code ↔ Antigravity). One command installs it — whole, or the modules you pick at install time;
 on Antigravity's plugin page it is turned on and off as a whole. Python standard library only, no dependencies.
 
@@ -83,7 +83,7 @@ context, and the hook features of that module stay silent. The choice is saved, 
 
 | Module | What it gives | Context | Needs |
 |---|---|---|---|
-| Core | the guard (`overwrite` auto-fixes, AST SSH checks), project context, instructions after compaction & Orchestrator handoffs, zero-token `user_markdown` banners, rules, bundled MCP (19 tools: `lsp_*`, `ci_*`, `deps_audit`, `ui_check`, `mobile_*`, `memory_search`, `git_state`, `quota`), `/init`, `/remember`, `/settings`, `/doctor`, `/hooks`, `/update` | ≈5,400 | required |
+| Core | the guard (`overwrite` auto-fixes, AST SSH checks), project context, instructions after compaction & Orchestrator handoffs, zero-token `user_markdown` banners, rules, bundled MCP (22 tools: `lsp_*`, `ci_*`, `deps_audit`, `ui_check`, `mobile_*`, `browser_*`, `memory_search`, `git_state`, `quota`), `/init`, `/remember`, `/settings`, `/doctor`, `/hooks`, `/update` | ≈5,400 | required |
 | Quality | every edit checked, the agent doesn't stop halfway, Orchestrator plan checks, `/review`, `/security-review`, `/simplify`, `/deps`, `/diff-cover`, `/perf`, 4 subagents | ≈1,050 | — |
 | Facts and honest answers | the report is held to what happened (`perf` claims included); an objection means checking | ≈1,500 | — |
 | Memory | auto-memory (shared with Claude Code), `/memory`, `/handoff`, recent conversations | ≈1,500 | — |
@@ -93,6 +93,7 @@ context, and the hook features of that module stay silent. The choice is saved, 
 | Code navigation (LSP) | `/lsp`: definitions, every use, callers, types, type errors after an edit | ≈600 | a language server: pyright, sourcekit-lsp, kotlin-lsp… |
 | Deploy, DB and env | `/deploy`, `/db` (safe schema/`EXPLAIN` & migration checks), `/env` (`.env` parity & 2 s Docker probe) | ≈350 | — |
 | Web UI checks | `/ui-check` | ≈150 | Chrome, Chromium, Edge or Brave |
+| Browser over the LAN | `/browser`: drive real Chrome on this computer or another LAN device (`browser_*`) | ≈200 | Chrome, Chromium, Edge or Brave |
 | Mobile apps | `/mobile` | ≈250 | Xcode and/or the Android SDK |
 | Token usage, Control Center and reports | `/usage`, Control Center 2.0 sidecar, `/context`, `/insights`, `/standup`, `/export`, `/schedule-task` | ≈550 | — |
 | Claude Code ↔ Antigravity bridge | the `antigravity` skill for Claude Code and `/claude` in Antigravity | ≈50 | Claude Code |
@@ -175,7 +176,7 @@ they install the saved choice.
   work before `kill`).
 
 ### 🔌 Bundled MCP server (`antigravity-plus_tools`)
-- The plugin runs its own stdio MCP server (`mcp/server.py`) with **19 typed tools** so even lighter models never break
+- The plugin runs its own stdio MCP server (`mcp/server.py`) with **22 typed tools** so even lighter models never break
   shell quoting on paths with spaces: `lsp_def`, `lsp_refs`, `lsp_calls`, `lsp_hover`, `lsp_impl`, `lsp_type`,
   `lsp_symbols`, `lsp_find`, `lsp_check`, `lsp_rename` (preview by default), `ci_status`, `ci_failure_logs`,
   `deps_audit`, `ui_check`, `mobile_ui`, `mobile_act`, `memory_search`, `git_state`, `quota`.
@@ -786,6 +787,32 @@ Good to know:
 </details>
 
 <details>
+<summary><b>🌐 /browser — drive real Chrome on this computer or over the LAN</b></summary>
+
+A lightweight background hub (`browser.py`) and Manifest V3 Chrome extension let agents drive real Chrome browsers —
+both on this computer (`local`) and on other LAN devices (`remote`, with IP and name): open URLs, read accessibility
+trees (`[r12]`), click, type, press keys, take screenshots (`shots/`), and inspect console and network logs.
+
+- **Extension install:** locally — `chrome://extensions` → Developer mode → Load unpacked → the permanent folder
+  `~/.gemini/antigravity-plus/browser/extension` (Windows: `%USERPROFILE%\.gemini\antigravity-plus\browser\extension`;
+  `browser.py extension` prints it). Plugin updates refresh it in place so Chrome never loses the extension — just press
+  **Reload**. On another device — after `browser.py lan on`, open `http://<HUB_IP>:8765/`, download `extension.zip`, and
+  load unpacked.
+- **Pairing:** `browser.py pair` prints a one-time 6-digit code (10 min); `browser.py lan on|off` toggles `0.0.0.0`
+  listening (user-only; `guard.py` always asks before enabling LAN mode).
+- **`localhost` on remote devices:** `open` for a `remote` browser rewrites `localhost:PORT` to the hub's LAN IP; if the
+  dev server binds `127.0.0.1` only, the hub refuses and suggests `0.0.0.0` (or `--force`).
+- **Side-panel chat:** the extension's icon opens a chat with Antigravity agents (Desktop or CLI) right on the page:
+  the agent knows the tab's address, can read it and act in it, and while it works the page glows and the chat shows a
+  status with a timer. Each site gets its own workspace folder `~/.gemini/antigravity-plus/browser-sites/<domain or IP>/`
+  (made on the first chat), so a question about a page never lands in your project; you can pick a project in the chat
+  instead. The extension's settings → "Sites & conversations" list those folders and clear them together with their
+  Antigravity conversations.
+- **MCP tools:** `browser_list`, `browser_page` (returns screenshots as images too), `browser_act`.
+
+</details>
+
+<details>
 <summary><b>🔄 /ci, 🚢 /deploy, 🖼 /ui-check, 📋 /standup, 🪝 /hooks</b></summary>
 
 - **`/ci`** — tracks GitHub Actions (`gh`) and GitLab CI (`glab`): `detect` finds workflows and checks auth, `watch`
@@ -947,7 +974,7 @@ same JSON Antigravity sends. CI runs them on macOS, Linux and Windows.
 ```
 antigravity-plus/
 ├── plugin.json, hooks.json, mcp_config.json, assets/logo.svg
-├── mcp/server.py                   # stdio MCP server (19 tools: lsp_*, ci_*, deps_audit, ui_check, mobile_*, …)
+├── mcp/server.py                   # stdio MCP server (22 tools: lsp_*, ci_*, deps_audit, ui_check, mobile_*, browser_*, …)
 ├── hooks/       session_start  instructions  guard  check_edit  memory_sync  stop
 │                conversation (the user's messages, full access)  checks (edit checks, secrets)
 │                coord (several agents, diff)  parallel (background work, Swarm)  speed (sandbox, context, error loops)
@@ -961,7 +988,7 @@ antigravity-plus/
 ├── rules/OBJECTIVE.md              # objective answers: check before you agree
 ├── agents/      explorer  researcher  worker  code-reviewer  security-auditor  debugger  test-writer
 ├── sidecars/usage/                 # Control Center 2.0 side panel (usage + status.py)
-└── skills/      36 commands: db env diff-cover perf pr-comments schedule-task deps release context insights claude …
+└── skills/      37 commands: browser db env diff-cover perf pr-comments schedule-task deps release context insights claude …
 claude-code/skills/antigravity/     # Claude Code's skill: SKILL.md + scripts/delegate.py (tasks → Antigravity)
 install.py, install.sh, install.cmd # installer for every OS
 modules.py                          # the modules: what each holds, detailed descriptions, what is off without it
