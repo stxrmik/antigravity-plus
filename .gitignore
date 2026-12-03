@@ -15,3 +15,6 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+
+# Test runner: last times per test (tests/run_tests.py starts the slowest first)
+tests/.durations.json

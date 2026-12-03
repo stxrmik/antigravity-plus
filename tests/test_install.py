@@ -10,9 +10,11 @@ ok = True
 def check(name, cond, got=""):
     global ok; ok &= bool(cond)
     print(f"{'✅' if cond else '❌'} {name}" + ("" if cond else f" → {str(got)[-600:]}"))
-def install(*args, stdin=None):
+def install(*args, stdin=None, doctor=False):
+    # The closing doctor check takes ~80% of an install: it runs for the first install only (test_doctor covers it)
+    env = dict(os.environ, **({} if doctor else {"AGP_INSTALL_DOCTOR": "off"}))
     return subprocess.run([sys.executable, os.path.join(ROOT, "install.py"), *args], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=300, input=stdin)
+                          encoding="utf-8", errors="replace", timeout=300, input=stdin, env=env)
 sys.path.insert(0, ROOT)
 from modules import BY_ID, IDS, MODULES
 HOME = os.path.expanduser("~")
@@ -21,8 +23,11 @@ listing = lambda sub: sorted(n for n in os.listdir(os.path.join(DEST, sub)) if n
                              and (sub != "skills" or os.path.isfile(os.path.join(DEST, sub, n, "SKILL.md"))))
 choice = lambda: json.load(open(CHOICE, encoding="utf-8"))
 
-r = install("--all")
+r = install("--all", doctor=True)
 check("install succeeds", r.returncode == 0 and "Installed Antigravity Plus" in r.stdout, r.stdout + r.stderr)
+check("…and ends with the doctor's check of the installed plugin", "Antigravity check:" in r.stdout
+      and "skipped: AGP_INSTALL_DOCTOR" not in r.stdout and re.search(r"(✅|❌|⚠️)", r.stdout.split("Antigravity check:")[-1]),
+      r.stdout.split("Antigravity check:")[-1][:600])
 visible = lambda d: sorted(n for n in os.listdir(d) if not n.startswith("."))  # Finder's .DS_Store isn't a skill
 check("the plugin is copied", os.path.isfile(os.path.join(DEST, "plugin.json")) and
       visible(os.path.join(DEST, "skills")) == visible(os.path.join(PLUGIN, "skills")))

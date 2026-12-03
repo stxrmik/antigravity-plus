@@ -1,21 +1,75 @@
 #!/usr/bin/env python3
-"""Run Antigravity Plus's offline tests: python3 tests/run_tests.py [test_name …]
+"""Run Antigravity Plus's offline tests: python3 tests/run_tests.py [-j N] [test_name …]
 
 Each test runs as its own process in a throw-away home folder, so nothing touches your real ~/.gemini or
 ~/.claude. No Antigravity needed: the tests feed the hooks the JSON that Antigravity would send.
 Works on macOS, Linux and Windows (CI runs all three). Stdlib only, Python 3.8+.
+
+Tests share nothing (own home, own temp folder, ephemeral ports), so they run side by side: -j N at once
+(default: the number of CPUs, 2–8; -j 1 = one after another, as before). The slowest start first — their last
+times are kept in tests/.durations.json (git-ignored; without it, the biggest files first) — so the run ends
+about when its longest test does. Results print as tests finish; a failure's output follows its line.
 """
 from __future__ import annotations
 
+import argparse
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Dict, List, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.join(os.path.dirname(HERE), "antigravity-plus")
+DURATIONS = os.path.join(HERE, ".durations.json")
+
+
+def run_one(name: str) -> Tuple[str, bool, float, str]:
+    scratch = tempfile.mkdtemp(prefix=f"agp-{name}-")
+    home = os.path.join(scratch, "home")  # each test gets its own empty home folder
+    os.makedirs(os.path.join(home, ".gemini", "antigravity-plus", "state"))
+    env = dict(os.environ, HOME=home, USERPROFILE=home, PYTHONUTF8="1", PYTHONIOENCODING="utf-8",
+               PYTHONDONTWRITEBYTECODE="1", GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.com",
+               GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.com", GIT_CONFIG_NOSYSTEM="1",
+               AGP_UPDATE_CHECK="off", AGP_UPDATE_PANEL="off",  # no update check (network), no panel restart
+               AGP_BROWSER_NO_ENSURE="1",  # no background browser hub
+               AGP_CLIENT_REFRESH="off",  # no background refresh of the client snapshot (language server)
+               AGP_CLIENT_CACHE=os.path.join(home, ".gemini", "antigravity-plus", "client.json"))
+    for var in ("ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDE_CODE_SESSION_ID"):
+        env.pop(var, None)
+    started = time.time()
+    try:
+        r = subprocess.run([sys.executable, os.path.join(HERE, name + ".py"), PLUGIN, scratch], env=env,
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        return name, r.returncode == 0, time.time() - started, (r.stdout + r.stderr).strip()
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def load_durations() -> Dict[str, float]:
+    try:
+        with open(DURATIONS, encoding="utf-8") as f:
+            data = json.load(f)
+        return {k: float(v) for k, v in data.items()} if isinstance(data, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def save_durations(took: Dict[str, float]) -> None:
+    data = load_durations()
+    data.update({k: round(v, 1) for k, v in took.items()})
+    try:
+        tmp = DURATIONS + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(dict(sorted(data.items())), f, indent=0)
+        os.replace(tmp, DURATIONS)
+    except OSError:
+        pass
 
 
 def main() -> int:
@@ -24,34 +78,40 @@ def main() -> int:
             stream.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
             pass
-    names = sys.argv[1:] or sorted(f[:-3] for f in os.listdir(HERE) if f.startswith("test_") and f.endswith(".py"))
-    failed = []
-    for name in names:
-        scratch = tempfile.mkdtemp(prefix=f"agp-{name}-")
-        home = os.path.join(scratch, "home")  # each test gets its own empty home folder
-        os.makedirs(os.path.join(home, ".gemini", "antigravity-plus", "state"))
-        env = dict(os.environ, HOME=home, USERPROFILE=home, PYTHONUTF8="1", PYTHONIOENCODING="utf-8",
-                   PYTHONDONTWRITEBYTECODE="1", GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.com",
-                   GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.com", GIT_CONFIG_NOSYSTEM="1",
-                   AGP_UPDATE_CHECK="off", AGP_UPDATE_PANEL="off",  # no update check (network), no panel restart
-                   AGP_BROWSER_NO_ENSURE="1",  # no background browser hub
-                   AGP_CLIENT_REFRESH="off",  # no background refresh of the client snapshot (language server)
-                   AGP_CLIENT_CACHE=os.path.join(home, ".gemini", "antigravity-plus", "client.json"))
-        for var in ("ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDE_CODE_SESSION_ID"):
-            env.pop(var, None)
-        try:
-            started = time.time()
-            r = subprocess.run([sys.executable, os.path.join(HERE, name + ".py"), PLUGIN, scratch], env=env,
-                               capture_output=True, text=True, encoding="utf-8", errors="replace")
-            took = time.time() - started
-            good = r.returncode == 0
-            print(f"{'PASS' if good else 'FAIL'}  {name}  ({took:.1f} s)")
+    ap = argparse.ArgumentParser(description="Run Antigravity Plus's offline tests.")
+    ap.add_argument("-j", "--jobs", type=int, default=min(8, max(2, os.cpu_count() or 2)),
+                    help="tests at once (default: the number of CPUs, 2–8; 1 = one after another)")
+    ap.add_argument("names", nargs="*", help="tests to run (default: all tests/test_*.py)")
+    a = ap.parse_args()
+    names: List[str] = a.names or sorted(f[:-3] for f in os.listdir(HERE) if f.startswith("test_") and f.endswith(".py"))
+    known = load_durations()
+    size = lambda n: os.path.getsize(os.path.join(HERE, n + ".py")) if os.path.isfile(os.path.join(HERE, n + ".py")) else 0
+    order = sorted(names, key=lambda n: (-known.get(n, 0.0), -size(n)))  # longest first
+    jobs = max(1, a.jobs)
+    failed: List[str] = []
+    took: Dict[str, float] = {}
+    out_lock = threading.Lock()
+    started = time.time()
+
+    def report(name: str, good: bool, secs: float, output: str) -> None:
+        with out_lock:
+            took[name] = secs
+            print(f"{'PASS' if good else 'FAIL'}  {name}  ({secs:.1f} s)", flush=True)
             if not good:
                 failed.append(name)
-                print("  " + (r.stdout + r.stderr).strip().replace("\n", "\n  "))
-        finally:
-            shutil.rmtree(scratch, ignore_errors=True)
-    print(f"\n{len(names) - len(failed)} of {len(names)} passed" + (f"; failed: {', '.join(failed)}" if failed else ""))
+                print("  " + output.replace("\n", "\n  "), flush=True)
+
+    if jobs == 1:
+        for name in order:
+            report(*run_one(name))
+    else:
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            for fut in as_completed([pool.submit(run_one, n) for n in order]):
+                report(*fut.result())
+    save_durations(took)
+    wall = time.time() - started
+    print(f"\n{len(names) - len(failed)} of {len(names)} passed in {wall:.0f} s ({jobs} at once)"
+          + (f"; failed: {', '.join(sorted(failed))}" if failed else ""))
     return 1 if failed else 0
 
 

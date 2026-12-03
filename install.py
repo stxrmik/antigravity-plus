@@ -1102,6 +1102,10 @@ def module_items(lang: str) -> List[tui.Item]:
 
 def run_doctor(capture: bool) -> Tuple[int, str]:
     # UTF-8 mode: on Windows the console's code page (cp1251, cp1252…) would mangle what the checks read and print
+    if os.environ.get("AGP_INSTALL_DOCTOR") == "off":  # tests that install many times check the doctor once
+        if not capture:
+            print("  (skipped: AGP_INSTALL_DOCTOR=off)")
+        return 0, ""
     cmd = [sys.executable, "-X", "utf8", os.path.join(DEST, "skills", "doctor", "scripts", "doctor.py"), "--install-check"]
     env = dict(os.environ, PYTHONUTF8="1", AGP_BROWSER_NO_ENSURE="1")  # a check never starts the browser hub
     if not capture:
