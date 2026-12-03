@@ -3,7 +3,8 @@ basic run/diff/result/list, safe flags (--mode accept-edits, never --dangerously
 (quotes, newline, Cyrillic), --via auto fallback without a language server, missing agy binary, unknown model close
 matches, ask/reply conversation resume, auto-resume on error (--retries 1 vs 0), --timeout / print_timeout, denied
 actions, mid-line crash, huge 20k-delta stream, send follow-up after done, cancel running task, concurrent tasks
-overlap note, non-git folder diff, legacy Desktop record detection, and watch / watch --owner isolation."""
+overlap note, non-git folder diff, legacy Desktop record detection, watch / watch --owner isolation, and a question
+that went to the background while agy held its events back (read from agy's mailbox: watch ❓, wait exit 4)."""
 from __future__ import annotations
 
 import json
@@ -320,6 +321,67 @@ rc_wb_own, out_wb_own, stdout_wb_own, _ = run_del(["watch", "--owner", "b", "--t
 check("watch --owner b takes its own task",
       rc_wb_own == 0 and "✅" in stdout_wb_own and tid19[:8] in stdout_wb_own,
       f"rc={rc_wb_own}\n{out_wb_own}")
+
+# ── 20. An ask that went to the background while agy holds its events back still reaches watch and wait ──
+# Seen live (CLI 1.5.22, Windows): the ask took 7 s and became a background task; agy put its result in the
+# conversation's mailbox at once, but the turn's events after an earlier hung background command reached the event file
+# only when agy exited at its print timeout, 26 minutes on — watch delivered nothing and wait didn't stop for it.
+ws20 = make_git_repo("repo20")
+rc20, out20, _, _ = run_del(["run", "--via", "cli", "--model", "fast", "--no-wait", "--cwd", ws20,
+                             "SCENARIO_BG_QUESTION SCENARIO_HOLD=20"])
+tid20 = extract_id(out20)
+exit20 = os.path.join(TASKS, tid20 + ".cli", "turn-0.exit")
+rc_wt20, out_wt20, stdout_wt20, _ = run_del(["watch", tid20, "--follow", "--timeout", "6"],
+                                            env=base_env(AGP_DELEGATE_WATCH_POLL="1"))
+held20 = not os.path.exists(exit20)
+asks20 = [ln for ln in stdout_wt20.splitlines() if ln.startswith("❓")]
+check("watch --follow: a CLI question from agy's mailbox arrives as one numbered ❓ event",
+      rc20 == 0 and len(asks20) == 1 and asks20[0].startswith(f"❓ #1 Antigravity task {tid20[:8]} asks you")
+      and "Which name, in the background?" in stdout_wt20, f"rc={rc20}/{rc_wt20}\n{out20}\n{out_wt20}")
+check("…while agy still held the turn's events back (the turn hadn't ended)", held20, out_wt20)
+rc_wq20, out_wq20, _, _ = run_del(["wait", tid20, "--timeout", "5"])
+check("wait exits 4 with the question while the turn still runs",
+      rc_wq20 == 4 and "Which name, in the background?" in out_wq20 and not os.path.exists(exit20),
+      f"rc={rc_wq20}\n{out_wq20}")
+deadline = time.time() + 40
+while time.time() < deadline and not os.path.exists(exit20):
+    time.sleep(0.2)
+rc_wa20, out_wa20, stdout_wa20, _ = run_del(["watch", tid20, "--timeout", "3"], env=base_env(AGP_DELEGATE_WATCH_POLL="1"))
+asked20 = [m for m in load_record(tid20).get("chat") or [] if m.get("kind") == "question"]
+check("the held events come at the end: the question is kept once and no watch tells it again",
+      os.path.exists(exit20) and "❓" not in stdout_wa20 and [m["id"] for m in asked20] == ["bd123456"],
+      f"{out_wa20}\n{asked20}")
+rc_we20, out_we20, _, _ = run_del(["wait", tid20, "--timeout", "5"])
+check("after agy's print timeout the task still waits for the answer: wait exits 4",
+      rc_we20 == 4 and "Which name, in the background?" in out_we20, f"rc={rc_we20}\n{out_we20}")
+
+# the mailbox takes only the agent's own ask/tell of this turn in this conversation
+box_task = {"id": "box-cli-0000", "cid": "0b0c0d0e-1111-4222-8333-444455556666", "turns": [{"n": 0, "at": time.time()}]}
+box = os.path.join(HOME, ".gemini", "antigravity-cli", "brain", box_task["cid"], ".system_generated", "messages")
+os.makedirs(box, exist_ok=True)
+
+
+def mail(name, line, mid, conv=None, age=0.0):
+    wire = json.dumps({"to_claude_code": "question", "id": mid, "text": f"From {name}?"})
+    path = os.path.join(box, name + ".json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"sender": f"{box_task['cid']}/task-7", "content": f"Task id finished with result:\r\nCommand "
+                   f"exited with code 0.\r\n\r\nCommand output:\r\n{wire}\r\n", "sourceMetadata": {"tool": {
+                       "conversationId": conv or box_task["cid"], "stepIndex": 7, "toolCall": {
+                           "name": "run_command", "argumentsJson": json.dumps({"CommandLine": line})}}}}, f)
+    if age:
+        os.utime(path, (time.time() - age, time.time() - age))
+
+
+mail("ask", 'python3 "/x/delegate.py" ask "From ask?"', "a1a1a1a1")
+mail("tests", "pytest -q", "b2b2b2b2")  # prints a wire-like line, but isn't the agent talking
+mail("old", 'python3 "/x/delegate.py" ask "From old?"', "c3c3c3c3", age=3600)
+mail("other", 'python3 "/x/delegate.py" ask "From other?"', "d4d4d4d4", conv="9f9f9f9f-0000-4000-8000-000000000000")
+with open(os.path.join(box, "read.json"), "w", encoding="utf-8") as f:
+    json.dump({"ask": True}, f)
+got = delegate.agy_cli.mailbox(box_task, 0)
+check("mailbox: only this turn's ask/tell of this conversation, at its step",
+      [(m["id"], m["kind"], m["text"], m["step"]) for m in got] == [("a1a1a1a1", "question", "From ask?", 7)], got)
 
 # the report of a turn: a repeated report once, a short note after the Stop check under the full report, a single
 # report as before — Desktop's steps and the CLI's events alike

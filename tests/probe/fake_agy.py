@@ -5,6 +5,8 @@ Supports `--version`, `models`, and headless `-p PROMPT` / `--input-format strea
 `--model`, `--output-format stream-json`, `--mode`, `--print-timeout Ns`, `--conversation CID`.
 Appends one JSON line `{argv, cwd, prompt}` per headless call to `FAKE_AGY_LOG`, persists per-cid
 step/turn counters in `FAKE_AGY_STATE`, and chooses its scenario from a marker word in the prompt.
+SCENARIO_BG_QUESTION writes the ask's result into the conversation's mailbox under ~/.gemini/antigravity-cli/brain/
+and holds its later events back for SCENARIO_HOLD seconds, as the real agy did with a hung background command.
 """
 from __future__ import annotations
 
@@ -338,6 +340,65 @@ def main() -> int:
             },
         })
         return 0
+
+    if "SCENARIO_BG_QUESTION" in prompt:
+        # Seen live (CLI 1.5.22, Windows): an earlier background command hangs, the agent's `ask` outlasts
+        # WaitMsBeforeAsync and goes to the background too. agy drops the ask's result into the conversation's mailbox
+        # the moment it ends, but the stream-json events after the hung step reach stdout only when agy exits — here
+        # after SCENARIO_HOLD seconds, at its print timeout.
+        hold_match = re.search(r"SCENARIO_HOLD=(\d+(?:\.\d+)?)", prompt)
+        hold = float(hold_match.group(1)) if hold_match else 6.0
+        emit({"event": "step_update", "step_update": {
+            "conversation_id": cid, "step_index": next_step(), "state": "ACTIVE", "step_type": "tool",
+            "tool_name": "run_command", "tool_info": {"name": "run_command",
+                                                      "parameters": {"CommandLine": "python3 hooks/guard.py --help"}}}})
+        text = "Which name, in the background?"
+        wire = json.dumps({"to_claude_code": "question", "id": "bd123456", "text": text})
+        line = f'python3 "/x/delegate.py" ask "{text}"'
+        ask = next_step()
+        result_text = f"Command exited with code 0.\n\nCommand output:\n{wire}\nSent to Claude Code.\n"
+        held = [
+            {"step_index": ask, "state": "ACTIVE", "step_type": "tool", "tool_name": "run_command",
+             "tool_info": {"name": "run_command", "parameters": {"CommandLine": line}}},
+            {"step_index": ask, "state": "DONE", "step_type": "tool", "tool_name": "run_command",
+             "tool_info": {"name": "run_command", "parameters": {"CommandLine": line}, "output": result_text},
+             "duration_seconds": 7.4},
+            {"step_index": next_step(), "state": "DONE", "step_type": "system_message", "duration_seconds": 0},
+            {"step_index": next_step(), "state": "DONE", "step_type": "agent_response",
+             "text_delta": "Waiting for Claude Code's answer.", "duration_seconds": 0.1, "usage": step_usage},
+        ]
+        box = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli", "brain", cid, ".system_generated",
+                           "messages")
+        os.makedirs(box, exist_ok=True)
+        mid = str(uuid.uuid4())
+        message = {
+            "id": mid, "recipient": cid, "sender": f"{cid}/task-{ask}", "priority": "MESSAGE_PRIORITY_HIGH",
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "renderDetails": {"messageTitle": "Ask Claude Code finished"},
+            "content": f'Task id "{cid}/task-{ask}" finished with result:\n{result_text}',
+            "sourceMetadata": {"tool": {"conversationId": cid, "stepIndex": ask, "toolCall": {
+                "id": "call_1", "name": "run_command", "argumentsJson": json.dumps({"CommandLine": line})}},
+                "conversationId": cid, "stepIndex": ask, "contentKind": "CONTENT_KIND_CONVERSATION"},
+        }
+        tmp = os.path.join(box, f".{mid}.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(message, f)
+        os.replace(tmp, os.path.join(box, f"{mid}.json"))
+        sys.stderr.write("root agent idle; waiting up to 30m0s for 1 background task(s)\n")
+        sys.stderr.flush()
+        end_at = time.monotonic() + hold
+        while time.monotonic() < end_at:
+            time.sleep(min(0.2, max(end_at - time.monotonic(), 0.01)))
+        for body in held:
+            emit({"event": "step_update", "step_update": dict({"conversation_id": cid}, **body)})
+        save_state(state_dir, cid, step, turns)
+        emit({"event": "result", "result": {
+            "conversation_id": cid, "status": "ERROR", "response": "Waiting for Claude Code's answer.",
+            "finished_reason": "print_timeout", "error": "print timeout while the agent was waiting on 1 background task(s)",
+            "duration_seconds": round(time.monotonic() - t0, 2), "num_turns": turns, "usage": step_usage}})
+        sys.stderr.write("error: print timeout while the agent was waiting on 1 background task(s)\n")
+        sys.stderr.flush()
+        return 3
 
     if "SCENARIO_DENIED" in prompt:
         emit({

@@ -68,6 +68,15 @@ EXIT_CODE = re.compile(r"(?i)exit(?:ed with)? code[:= ]+(-?\d+)")
 # ends in ERROR with the reason, and the result lists `denied_actions`. The docs also promise a stderr notice.
 SOFT_DENIED = re.compile(r"(?i)^.*\b(?:soft[- ]?denied|requires? (?:approval|permission)|permission required)\b.*$", re.M)
 SETTINGS = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli", "settings.json")
+# A command that outlasts its WaitMsBeforeAsync goes to the background (an `ask` on Windows takes ~7 s, so it usually
+# does): its step stays RUNNING, and when it ends agy drops the result into the conversation's mailbox,
+# <cli data>/brain/<cid>/.system_generated/messages/<uuid>.json — {"sender": "<cid>/task-<step>", "content": "Task id
+# … finished with result:\nCommand exited with code 0.\n\nCommand output:\n…", "sourceMetadata": {"tool": {"stepIndex",
+# "toolCall": {"name": "run_command", "argumentsJson": "{\"CommandLine\": …}"}}}} (seen live, 1.5.22). The file comes
+# the moment the command ends; the step's stream-json event may come much later: in a live run (Windows, 1.5.22), while
+# an earlier background command hung, no look at the event file found the ask's event until agy exited 26 minutes on.
+MAILBOX = (".system_generated", "messages")
+MAILBOX_SLACK = 5.0  # seconds before a turn's start that a mailbox file may carry (clock and file-time rounding)
 START_GRACE = 20.0     # seconds: a turn just spawned, its runner not up yet, counts as running
 MODELS_TTL = 6 * 3600  # seconds the `agy models` list is kept
 MANIFEST_LIMIT = 20000  # files in a non-git folder's snapshot
@@ -611,6 +620,57 @@ def take_event(s: dict, ev: dict, base: int) -> None:
             s["files"].append(p)
 
 
+def mailbox(task: dict, n: int, cid: str = "") -> List[dict]:
+    """The agent's `ask`/`tell` of turn n that went to the background, from the conversation's mailbox (MAILBOX), as
+    take_event()'s talk entries: results that came since the turn began, of a run_command whose command line is the
+    agent talking to Claude Code — as delegate.talk_in() reads Desktop's message about such a command. [] without the
+    conversation's id (the turn's first event names it)."""
+    cid = cid or str(task.get("cid") or "")
+    if not re.fullmatch(r"[\w-]{8,80}", cid):
+        return []
+    data = getattr(d.compat, "cli_data_dir", None)
+    root = data() if callable(data) else os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli")
+    box = os.path.join(root, "brain", cid, *MAILBOX)
+    try:
+        names = [x for x in os.listdir(box) if x.endswith(".json")]
+    except OSError:
+        return []
+    turns = task.get("turns") or []
+    began = float(turns[n].get("at") or 0) - MAILBOX_SLACK if n < len(turns) else 0.0
+    out: List[dict] = []
+    for name in sorted(names):
+        path = os.path.join(box, name)
+        try:
+            if os.path.getmtime(path) < began:
+                continue  # an earlier turn's
+        except OSError:
+            continue
+        msg = read_json(path)
+        meta = msg.get("sourceMetadata") if isinstance(msg, dict) else None
+        tool_meta = meta.get("tool") if isinstance(meta, dict) else None
+        call = tool_meta.get("toolCall") if isinstance(tool_meta, dict) else None
+        if not isinstance(call, dict) or str(tool_meta.get("conversationId") or cid) != cid:
+            continue  # not a command's result, or another conversation's (a subagent's)
+        name_ = str(call.get("name") or "")
+        if (d.compat.tool(name_) if hasattr(d.compat, "tool") else name_) != TOOL_RUN:
+            continue
+        try:
+            args = json.loads(str(call.get("argumentsJson") or "{}"))
+        except ValueError:
+            args = {}
+        line = re.sub(r"\s+", " ", first_of(args, PARAM_COMMAND) if isinstance(args, dict) else "").strip()
+        if not d.TALK.search(line):
+            continue
+        try:
+            idx = int(tool_meta.get("stepIndex"))
+        except (TypeError, ValueError):
+            idx = 0
+        for w in d.wire_lines(str(msg.get("content") or "")):
+            out.append({"id": str(w["id"]), "from": "antigravity", "kind": w[d.WIRE],
+                        "text": w["text"].strip()[:d.TALK_LIMIT], "step": n * BASE + max(idx, 0), "at": time.time()})
+    return sorted(out, key=lambda m: m["step"])
+
+
 def stderr_tail(task: dict, n: int, limit: int = 600) -> str:
     try:
         with open(turn_path(task, n, "err"), "rb") as f:
@@ -648,13 +708,19 @@ def turn_of(task: dict) -> int:
     return max(len(task.get("turns") or []) - 1, 0)
 
 
-def sync(task: dict, s: dict) -> None:
-    """Bring the record up to what the events show: the conversation id, the agent's messages to Claude Code."""
+def sync(task: dict, s: dict, n: int) -> None:
+    """Bring the record up to what turn n shows: the conversation id, the agent's messages to Claude Code — from the
+    turn's events, and from the conversation's mailbox, where a message that went to the background is long before
+    its event can be (MAILBOX)."""
     fields: Dict[str, object] = {}
     if s.get("cid") and not task.get("cid"):
         fields["cid"] = s["cid"]
     known = {m.get("id") for m in task.get("chat") or []}
-    new = [m for m in s.get("talk") or [] if m["id"] not in known]
+    new: List[dict] = []
+    for m in list(s.get("talk") or []) + mailbox(task, n, str(task.get("cid") or s.get("cid") or "")):
+        if m["id"] not in known:
+            known.add(m["id"])
+            new.append(m)
     if new:
         fields["chat_add"] = new
     if fields:
@@ -666,7 +732,7 @@ def ended(task: dict) -> Tuple[str, dict]:
     info["failed"] says what went wrong (and info["error"] its words)."""
     n = turn_of(task)
     s = parse(task, n, final=True)
-    sync(task, s)
+    sync(task, s, n)
     ex = read_json(turn_path(task, n, "exit")) or {}
     res = s.get("result") or {}
     status = str(res.get("status") or "")
@@ -702,7 +768,7 @@ def state_now(task: dict) -> Tuple[str, dict]:
         return "done", {"failed": "never started", "error": ""}
     if alive(task, n):
         s = parse(task, n, final=False)
-        sync(task, s)
+        sync(task, s, n)
         asked = d.open_questions(task)
         return ("question", {"questions": asked}) if asked else ("running", {})
     state, info = ended(task)
