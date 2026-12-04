@@ -1545,6 +1545,7 @@ class Server:
         self.lock = threading.Lock()
         self.protocol = PROTOCOLS[0]
         self.meta_logged = False
+        self.calls: set = set()  # tool calls still running (their threads)
 
     def send(self, msg: dict) -> None:
         # ASCII JSON: a lone surrogate from the request (\ud800) stays an escape instead of breaking the encoding
@@ -1637,7 +1638,10 @@ class Server:
             if isinstance(meta, dict) and meta and not self.meta_logged:
                 self.meta_logged = True  # once: which keys the client sends, for whoever wonders who called
                 log(f"tools/call _meta keys: {sorted(str(k) for k in meta)[:12]}")
-            threading.Thread(target=self.call, args=(mid, tool, args, *caller_from(args, meta)), daemon=True).start()
+            worker = threading.Thread(target=self.call, args=(mid, tool, args, *caller_from(args, meta)), daemon=True)
+            with self.lock:
+                self.calls.add(worker)
+            worker.start()
         elif method in ("resources/list", "resources/templates/list", "prompts/list"):
             key = {"resources/list": "resources", "resources/templates/list": "resourceTemplates",
                    "prompts/list": "prompts"}[method]
@@ -1646,6 +1650,13 @@ class Server:
             self.error(mid, -32601, f"Method not found: {method}")
 
     def call(self, mid: Any, tool: dict, args: dict, owner: str = "", parent: str = "") -> None:
+        try:
+            self._call(mid, tool, args, owner, parent)
+        finally:
+            with self.lock:
+                self.calls.discard(threading.current_thread())
+
+    def _call(self, mid: Any, tool: dict, args: dict, owner: str = "", parent: str = "") -> None:
         CALL.owner, CALL.parent = owner, parent
         started = time.time()
         try:
@@ -1675,6 +1686,19 @@ class Server:
                 self.handle_line(line)
             except Exception as e:  # never die on one bad message
                 log(f"bad message: {e!r}")
+        self.drain()
+
+    def drain(self, most: float = 3.0) -> None:
+        """At EOF: give the tool calls still running up to `most` seconds to send their answers. A daemon thread
+        still writing to stdout while the interpreter shuts down aborts it (Python 3.9 on CI: «could not acquire lock
+        for <stdout> at interpreter shutdown», exit -6) — even one that had just sent its last answer."""
+        deadline = time.time() + most
+        while True:
+            with self.lock:
+                left = [t for t in self.calls if t.is_alive()]
+            if not left or time.time() >= deadline:
+                return
+            left[0].join(max(0.0, min(0.2, deadline - time.time())))
 
 
 def main(argv: Optional[List[str]] = None) -> int:

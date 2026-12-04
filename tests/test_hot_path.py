@@ -130,5 +130,21 @@ check("run.py guard answers exactly as guard.py; run.py starts only hooks",
       via_run.stdout == direct.stdout and '"force_ask"' in via_run.stdout and bad.returncode == 2
       and "unknown hook" in bad.stderr, (via_run.stdout[:200], direct.stdout[:200], bad.stderr[:200]))
 
+# the installer rewrites every hook command for this computer's Python — the launcher's argument included (Windows
+# CI caught «python3 hooks/run.py guard» left as it was)
+import shutil  # noqa: E402
+sys.path.insert(0, os.path.dirname(PLUGIN))
+import install  # noqa: E402
+dest = os.path.join(SP, "hooks-rewrite")
+os.makedirs(dest, exist_ok=True)
+shutil.copy(os.path.join(PLUGIN, "hooks.json"), dest)
+install.write_hooks(dest, "py -3 -X utf8")
+with open(os.path.join(dest, "hooks.json"), encoding="utf-8") as f:
+    rewritten = [h.get("command") for ev in json.load(f).values() for blocks in ev.values()
+                 for b in blocks for h in (b.get("hooks") or [b])]
+check("install.write_hooks rewrites every hook command, `hooks/run.py guard` included",
+      rewritten and all(c.startswith("py -3 -X utf8 hooks/") for c in rewritten)
+      and "py -3 -X utf8 hooks/run.py guard" in rewritten, rewritten)
+
 print("ALL OK" if ok else "FAILURES")
 sys.exit(0 if ok else 1)

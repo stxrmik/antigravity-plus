@@ -319,7 +319,7 @@ def write_hooks(dest: str, python: str) -> None:
     path = os.path.join(dest, "hooks.json")
     with open(path, encoding="utf-8") as f:
         text = f.read()
-    text = re.sub(r'"python3 (hooks/\w+\.py)"', lambda m: json.dumps(f"{python} {m.group(1)}"), text)
+    text = re.sub(r'"python3 (hooks/\w+\.py(?: \w+)*)"', lambda m: json.dumps(f"{python} {m.group(1)}"), text)
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
 
