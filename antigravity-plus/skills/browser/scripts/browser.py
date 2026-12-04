@@ -102,6 +102,7 @@ EXIT_USER = 2
 EXIT_TIMEOUT = 3
 
 USER_ERROR_CODES = {
+    "dialog",
     "no_browser",
     "ambiguous_browser",
     "no_tab",
@@ -672,7 +673,8 @@ class BrowserSession:
             self._next_cmd += 1
             self._pending[cmd_id] = (ev, box)
         try:
-            self.ws.send_json({"type": "cmd", "id": cmd_id, "op": op, "args": args})
+            # timeout_ms: the extension gives up a little earlier and says why (a dialog, a page that doesn't answer)
+            self.ws.send_json({"type": "cmd", "id": cmd_id, "op": op, "args": args, "timeout_ms": int(timeout * 1000)})
         except OSError as e:
             with self._lock:
                 self._pending.pop(cmd_id, None)
@@ -680,7 +682,9 @@ class BrowserSession:
         if not ev.wait(timeout=timeout):
             with self._lock:
                 self._pending.pop(cmd_id, None)
-            return {"ok": False, "code": "timeout", "error": f"Timed out after {timeout:.1f}s waiting for {op}"}
+            return {"ok": False, "code": "timeout",
+                    "error": f"Timed out after {timeout:.1f}s waiting for {op}: the browser sent no answer (Chrome busy, "
+                             "or an extension older than the hub — reload it on chrome://extensions)"}
         return box[0] if box else {"ok": False, "code": "failed", "error": "Browser disconnected"}
 
     def resolve(self, cmd_id: int, msg: Dict[str, Any]) -> None:
@@ -1356,9 +1360,11 @@ def extension_dir() -> str:
 
 
 def _sync_extension_dir(src: str, dest: str) -> int:
-    """Mirror `src` into `dest` in place without ever removing, renaming or recreating `dest`."""
+    """Mirror `src` into `dest` in place without ever removing, renaming or recreating `dest`. manifest.json goes
+    last: its new version tells the extension to reload itself, and by then every other file is in place."""
     changed = 0
     os.makedirs(dest, exist_ok=True)
+    pairs: List[Tuple[str, str]] = []
     for dp, dns, fns in os.walk(src):
         dns[:] = [d for d in dns if d not in EXT_SKIP]
         target = os.path.join(dest, os.path.relpath(dp, src))
@@ -1366,11 +1372,12 @@ def _sync_extension_dir(src: str, dest: str) -> int:
         for fn in fns:
             if fn in EXT_SKIP or fn.endswith((".pyc", ".pyo")):
                 continue
-            s = os.path.join(dp, fn)
-            d = os.path.join(target, fn)
-            if not os.path.exists(d) or not filecmp.cmp(s, d, shallow=False):
-                shutil.copy2(s, d)
-                changed += 1
+            pairs.append((os.path.join(dp, fn), os.path.join(target, fn)))
+    pairs.sort(key=lambda p: os.path.basename(p[1]) == "manifest.json")  # stable: only the manifest moves to the end
+    for s, d in pairs:
+        if not os.path.exists(d) or not filecmp.cmp(s, d, shallow=False):
+            shutil.copy2(s, d)
+            changed += 1
     for dp, dns, fns in os.walk(dest, topdown=False):
         rel = os.path.relpath(dp, dest)
         source_dir = os.path.join(src, rel)
@@ -1439,7 +1446,7 @@ def _install_page_html(hub_name: str) -> bytes:
   <a class="btn" href="/agp-connect">Connect this browser</a>
   <a class="btn secondary" href="/extension.zip">Download Chrome Extension (.zip)</a>
 </p>
-<p><strong>On this computer:</strong> load unpacked from <code>{safe_ext}</code> (plugin updates refresh it in place — just press <strong>Reload</strong> in <code>chrome://extensions</code>).</p>
+<p><strong>On this computer:</strong> load unpacked from <code>{safe_ext}</code> (plugin updates refresh it in place, and the extension reloads itself into the new version when idle).</p>
 <ol>
   <li>On another device: download and unzip <code>extension.zip</code>. On this computer: use <code>{safe_ext}</code>.</li>
   <li>Open <code>chrome://extensions</code> in Chrome and turn on <strong>Developer mode</strong>.</li>
@@ -1610,6 +1617,8 @@ class HubRequestHandler(http.server.BaseHTTPRequestHandler):
                     },
                     "lan": self.hub.lan,
                     "port": self.hub.port,
+                    # the extension folder's version, read now: a paired extension reloads itself to it when idle
+                    "extension_version": _extension_version(extension_dir()),
                 },
                 extra_headers={"Access-Control-Allow-Origin": "*"},
             )
@@ -1660,6 +1669,8 @@ class HubRequestHandler(http.server.BaseHTTPRequestHandler):
                 "name": self.hub.name,
                 "connected": connected,
                 "paired": paired,
+                "version": _plugin_version(),  # the code this hub runs: an installer restarts an older one
+                "extension_version": _extension_version(extension_dir()),
             })
             return
         if path == "/api/browsers":
@@ -1971,7 +1982,9 @@ def spawn_hub(port: Optional[int] = None, lan: Optional[bool] = None) -> subproc
         "close_fds": True,
     }
     if WINDOWS:
-        kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED_PROCESS | NEW_GROUP | NO_WINDOW
+        # a hidden console of its own (not DETACHED_PROCESS, which makes Windows ignore CREATE_NO_WINDOW): the
+        # PowerShell, netstat and git it starts inherit it instead of each opening a window
+        kw["creationflags"] = 0x00000200 | 0x08000000  # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
     else:
         kw["start_new_session"] = True
     return subprocess.Popen(cmd, **kw)
@@ -2110,7 +2123,7 @@ def _header_line(browser: Dict[str, Any], tab_id: Optional[int] = None,
 
 
 def _exit_code_for(code: str) -> int:
-    if code == "timeout":
+    if code in ("timeout", "page_busy"):
         return EXIT_TIMEOUT
     if code in USER_ERROR_CODES:
         return EXIT_USER
@@ -2233,7 +2246,8 @@ def cmd_extension(args: argparse.Namespace) -> int:
     print(f"Extension folder: {path}")
     if version:
         print(f"Version: {version}")
-    print(f"chrome://extensions → Developer mode → Load unpacked → {path} (after an update just press Reload).")
+    print(f"chrome://extensions → Developer mode → Load unpacked → {path} (once: after an update the extension reloads "
+          "itself when idle).")
     return EXIT_OK
 
 
@@ -2524,6 +2538,11 @@ def cmd_act(args: argparse.Namespace) -> int:
         pass
     elif op == "eval":
         op_args["expression"] = args.js
+    elif op == "dialog":
+        if args.accept:
+            op_args["accept"] = True
+        if args.text is not None:
+            op_args["text"] = args.text
     else:
         print(f"Unknown act op: {op}", file=sys.stderr)
         return EXIT_USER
@@ -2582,6 +2601,10 @@ def cmd_act(args: argparse.Namespace) -> int:
     if op == "eval" and "value" in data:
         val = data["value"]
         print(val if isinstance(val, str) else json.dumps(val, ensure_ascii=False))
+    elif op == "dialog" and isinstance(data.get("dialog"), dict):
+        d = data["dialog"]
+        print(f"{'accepted' if data.get('accepted') else 'dismissed'} {d.get('type') or 'the'} dialog"
+              + (f": {d['message']}" if d.get("message") else ""))
     elif data.get("status"):
         print(data["status"])
     return EXIT_OK
@@ -2707,6 +2730,11 @@ def _build_parser() -> argparse.ArgumentParser:
     for simple in ("back", "forward", "reload", "close", "activate"):
         sp_s = asub.add_parser(simple)
         sp_s.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+
+    sp_dlg = asub.add_parser("dialog", help="Answer the tab's alert/confirm/prompt/«Leave site?»: dismiss unless --accept")
+    sp_dlg.add_argument("--accept", action="store_true")
+    sp_dlg.add_argument("--text", default=None, help="Text for a prompt dialog")
+    sp_dlg.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
 
     sp_eval = asub.add_parser("eval")
     sp_eval.add_argument("js")

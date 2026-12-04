@@ -858,11 +858,12 @@ def t_mobile_act(args: dict) -> Tuple[int, str]:
 
 
 def _browser_run(argv: List[str], timeout: float = 45.0) -> Tuple[int, Any]:
-    """Ensure the browser hub is up, then run browser.py with --json."""
+    """Ensure the browser hub is up, then run browser.py with --json. The flag goes first: argv often ends with
+    `-- <text>`, and after `--` argparse would take it for one more word (eval failed, type typed it)."""
     ec, eout = run_script("browser", ["ensure"], os.getcwd(), min(15.0, timeout))
     if ec != 0:
         return ec, eout
-    return run_script("browser", [*argv, "--json"], os.getcwd(), timeout, json_out=True)
+    return run_script("browser", ["--json", *argv], os.getcwd(), timeout, json_out=True)
 
 
 def t_browser_list(args: dict) -> Tuple[int, Any]:
@@ -928,7 +929,7 @@ def t_browser_page(args: dict) -> Tuple[int, Any]:
 def t_browser_act(args: dict) -> Tuple[int, Any]:
     action = _str(args, "action", True)
     valid = ("open", "click", "type", "key", "scroll", "hover", "select", "wait",
-             "back", "forward", "reload", "close", "activate", "eval")
+             "back", "forward", "reload", "close", "activate", "eval", "dialog")
     if action not in valid:
         raise ToolError(f"`action` must be one of: {', '.join(valid)}")
     argv = ["act"]
@@ -1021,6 +1022,12 @@ def t_browser_act(args: dict) -> Tuple[int, Any]:
         if not isinstance(expr, str) or not expr.strip():
             raise ToolError("`expression` is required")
         argv += ["--", expr]
+    elif action == "dialog":
+        if _bool(args, "accept"):
+            argv.append("--accept")
+        dtext = args.get("text")
+        if isinstance(dtext, str) and dtext:
+            argv.append(f"--text={dtext}")
 
     return _browser_run(argv, float((to or 30.0) + 15.0))
 
@@ -1332,10 +1339,11 @@ TOOLS: List[Dict[str, Any]] = [
      "description": "Drive a connected Chrome browser (local on this computer, or remote on another LAN device): "
                     "open URLs (for remote browsers, localhost URLs are rewritten to the hub's LAN IP and fail if the "
                     "dev server listens on localhost only unless force=true), click, type, press keys, scroll, hover, "
-                    "select, wait, navigate, manage tabs, or eval JS.",
+                    "select, wait, navigate, manage tabs, eval JS, or answer a page's dialog (alert, confirm, prompt, "
+                    "«Leave site?»: a tab that shows one does nothing else; `dialog` dismisses it unless accept=true).",
      "properties": {"action": {"type": "string",
                                "enum": ["open", "click", "type", "key", "scroll", "hover", "select", "wait",
-                                        "back", "forward", "reload", "close", "activate", "eval"],
+                                        "back", "forward", "reload", "close", "activate", "eval", "dialog"],
                                "description": "Browser action to perform."},
                     "browser": {"type": "string", "description": "Browser id ('b2'), name substring, 'local', or 'remote'."},
                     "tab": {"type": "integer", "minimum": 0, "description": "Tab ID (optional)."},
@@ -1348,7 +1356,8 @@ TOOLS: List[Dict[str, Any]] = [
                     "y": {"type": "number", "description": "Y coordinate for 'click' (with x)."},
                     "double": {"type": "boolean", "description": "For 'click': double click."},
                     "right": {"type": "boolean", "description": "For 'click': right click."},
-                    "text": {"type": "string", "description": "Text for 'type', or text to wait for in 'wait'."},
+                    "text": {"type": "string", "description": "Text for 'type', text to wait for in 'wait', or a prompt's answer for 'dialog'."},
+                    "accept": {"type": "boolean", "description": "For 'dialog': accept (OK / Leave) instead of dismiss (Cancel / Stay). Leaving loses the page's unsaved changes: ask the user first."},
                     "submit": {"type": "boolean", "description": "For 'type': press Enter after typing."},
                     "keys": {"type": "string", "description": "For 'key': key combo (e.g. 'Enter', 'ctrl+a')."},
                     "down": {"type": "integer", "minimum": 1, "description": "For 'scroll': pixels down."},
@@ -1362,6 +1371,24 @@ TOOLS: List[Dict[str, Any]] = [
      "required": ["action"], "annotations": DRIVES_DEVICE},
 ]
 BY_NAME = {t["name"]: t for t in TOOLS}  # every tool answers a call — one whose script is missing says so
+
+
+def unknown_args(tool: dict, args: dict) -> str:
+    """A note on the arguments the tool doesn't know ("" when none): they are ignored, so `new_tab: true` for `new`
+    quietly reused the old tab. A note rather than an error: a client may add keys of its own."""
+    known = tool["properties"]
+    bad = [k for k in args if k not in known]
+    if not bad:
+        return ""
+    import difflib
+    parts = []
+    for k in bad:
+        low = k.lower()
+        near = sorted((n for n in known if low.startswith(n) or n.startswith(low)), key=len, reverse=True)[:1]
+        near = near or difflib.get_close_matches(low.replace("-", "_"), known, n=1, cutoff=0.6)
+        parts.append(f"`{k}`" + (f" (did you mean `{near[0]}`?)" if near else ""))
+    return (f"Note: {tool['name']} ignored {', '.join(parts)} — not its argument"
+            f"{'s' if len(bad) > 1 else ''}; it takes {', '.join(f'`{n}`' for n in known)}.")
 
 
 def available() -> List[Dict[str, Any]]:
@@ -1519,6 +1546,9 @@ class Server:
             code, out = 1, f"{tool['name']} failed inside the server: {e}"
         log(f"{tool['name']} → exit {code} in {time.time() - started:.1f} s")
         items = out if isinstance(out, list) else [out]  # a json=true result: the JSON, then stderr on its own
+        note = unknown_args(tool, args)
+        if note:
+            items = [*items, note]
         content = [item if isinstance(item, dict) and "type" in item else {"type": "text", "text": str(item)} for item in items]
         self.reply(mid, {"content": content, "isError": code != 0})
 

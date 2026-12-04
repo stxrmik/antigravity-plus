@@ -536,7 +536,7 @@ def kick(level: str) -> str:
         kw: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
                     "close_fds": True, "cwd": STATE}  # not the workspace: Windows can't delete a process's folder
         if compat.WINDOWS:
-            flags = 0x08000000 | 0x00000008 | 0x00000200  # CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            flags = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP (DETACHED_PROCESS would void the first)
             try:  # CREATE_BREAKAWAY_FROM_JOB: out of a job object the hook may run in, so it outlives the hook
                 subprocess.Popen(cmd, creationflags=flags | 0x01000000, **kw)
             except OSError:

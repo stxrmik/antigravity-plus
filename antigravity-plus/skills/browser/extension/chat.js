@@ -518,7 +518,15 @@ export function createChatManager({ sendToHub, onUpdate, onNotify, onTabStateCha
     };
   }
 
+  function isBusy() {
+    for (const c of conversations.values()) {
+      if (c.state === "running") return true;
+    }
+    return false;
+  }
+
   return {
+    isBusy,
     requestMeta,
     requestThreads,
     requestHistory,

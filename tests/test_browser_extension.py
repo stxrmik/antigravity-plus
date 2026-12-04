@@ -584,5 +584,148 @@ if node_bin:
     check("local vs remote hub update priority and extension.zip banner model work in Node ESM",
           r_upd.returncode == 0 and "update-banner-ok" in r_upd.stdout, r_upd.stderr)
 
+# ── cdp.js: a page that doesn't answer (a dialog, a long script) no longer hangs an op ──
+# A «Leave site?» or alert blocks the page: Runtime.enable and Runtime.evaluate never answer, and one stuck op held the
+# extension's command queue, so every later op timed out after 30 s with no reason. Node, else macOS JavaScriptCore.
+JSC = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc"
+js_engine = node_bin or (JSC if os.path.isfile(JSC) else None)
+if js_engine:
+    cdp_path = str(pathlib.Path(os.path.join(EXT, "cdp.js")).resolve())
+    cdp_spec = pathlib.Path(cdp_path).as_uri() if node_bin else cdp_path  # jsc takes a path, node a file URL
+    cdp_probe = (
+        "const say = typeof print === 'function' ? print : console.log;\n"
+        "if (typeof clearTimeout !== 'function') {  // the jsc shell has setTimeout only\n"
+        "  const raw = globalThis.setTimeout, dead = new Set(); let n = 0;\n"
+        "  globalThis.setTimeout = (fn, ms) => { const id = ++n; raw(() => { if (!dead.delete(id)) fn(); }, ms); return id; };\n"
+        "  globalThis.clearTimeout = (id) => { dead.add(id); };\n"
+        "}\n"
+        "function ok(c, m) { if (!c) throw new Error('FAIL ' + m); }\n"
+        "const calls = [];\n"
+        "let onEvent = null, onDetach = null;\n"
+        "const fire = (tabId, method, params) => onEvent({ tabId }, method, params);\n"
+        "globalThis.chrome = { debugger: {\n"
+        "  attach: async () => {}, detach: async () => {}, getTargets: async () => [],\n"
+        "  onEvent: { addListener: (fn) => { onEvent = fn; } }, onDetach: { addListener: (fn) => { onDetach = fn; } },\n"
+        "  sendCommand: (t, method, params) => {\n"
+        "    calls.push([t.tabId, method, params]);\n"
+        "    if (method === 'Runtime.enable') return new Promise(() => {});\n"
+        "    if (method === 'Runtime.evaluate' && params.expression === 'hang') return new Promise(() => {});\n"
+        "    if (method === 'Runtime.evaluate' && params.expression === 'alert') {\n"
+        "      setTimeout(() => fire(t.tabId, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Saved  \\n twice', url: 'https://x.test/' }), 5);\n"
+        "      return new Promise(() => {});\n"
+        "    }\n"
+        "    if (method === 'Page.handleJavaScriptDialog') {\n"
+        "      if (t.tabId === 9) return Promise.reject(new Error('No dialog is showing'));\n"
+        "      setTimeout(() => fire(t.tabId, 'Page.javascriptDialogClosed', { result: params.accept }), 0);\n"
+        "      return Promise.resolve({});\n"
+        "    }\n"
+        "    return Promise.resolve({ result: { type: 'number', value: 2 } });\n"
+        "  },\n"
+        "} };\n"
+        f"const cdp = await import({json.dumps(cdp_spec)});\n"
+        "cdp.initDebuggerListeners();\n"
+        "cdp.limits.enableMs = 30; cdp.limits.commandMs = 120;\n"
+        "async function fails(p) { try { await p; } catch (e) { return e; } throw new Error('FAIL no error'); }\n"
+        "let t0 = Date.now();\n"
+        "await cdp.ensureAttached(1);\n"
+        "ok(Date.now() - t0 < 1000, 'attach gives up on a Runtime.enable that never answers');\n"
+        "ok(calls[0][1] === 'Page.enable', 'Page.enable goes first, so dialog events arrive: ' + calls[0][1]);\n"
+        "ok((await cdp.evaluateJs(1, '1+1')).value === 2, 'eval answers');\n"
+        "t0 = Date.now();\n"
+        "let e = await fails(cdp.evaluateJs(1, 'hang'));\n"
+        "ok(e.code === 'page_busy' && e.message.includes(\"didn't answer Runtime.evaluate\") && Date.now() - t0 < 1000, 'a hung eval: page_busy ' + e.message);\n"
+        "e = await fails(cdp.evaluateJs(1, 'hang', { timeoutMs: 40 }));\n"
+        "ok(e.code === 'page_busy' && e.message.includes('in 40 ms:'), 'the caller\\'s own limit: ' + e.message);\n"
+        "t0 = Date.now();\n"
+        "e = await fails(cdp.evaluateJs(1, 'alert', { timeoutMs: 1500 }));\n"
+        "ok(e.code === 'dialog' && Date.now() - t0 < 1000, 'an alert opened mid-command fails it at once: ' + e.code);\n"
+        "ok(e.message.includes('alert dialog «Saved twice»') && e.message.includes('browser_act action \"dialog\"') && e.message.includes('new: true'), e.message);\n"
+        "ok(cdp.getOpenDialog(1) && cdp.getOpenDialog(1).type === 'alert', 'the open dialog is known');\n"
+        "const before = calls.length;\n"
+        "e = await fails(cdp.sendCommand(1, 'Input.dispatchMouseEvent', {}));\n"
+        "ok(e.code === 'dialog' && calls.length === before, 'while it is open, commands fail without reaching the page');\n"
+        "const bu = cdp.dialogError(2, { type: 'beforeunload', message: '' }, 'before going to https://y.test/');\n"
+        "ok(bu.code === 'dialog' && bu.message.includes('«Leave site?»') && bu.message.includes('loses its unsaved changes') && bu.message.includes('before going to https://y.test/'), bu.message);\n"
+        "const ans = await cdp.handleDialog(1);\n"
+        "const sent = calls.filter((c) => c[1] === 'Page.handleJavaScriptDialog').pop();\n"
+        "ok(ans.type === 'alert' && sent && sent[2].accept === false && !('promptText' in sent[2]), 'dialog dismisses by default');\n"
+        "ok(cdp.getOpenDialog(1) === null && (await cdp.evaluateJs(1, '1+1')).value === 2, 'after the answer the tab works again');\n"
+        "fire(1, 'Page.javascriptDialogOpening', { type: 'prompt', message: 'Name?' });\n"
+        "await cdp.handleDialog(1, { accept: true, text: 'Ann' });\n"
+        "const sent2 = calls.filter((c) => c[1] === 'Page.handleJavaScriptDialog').pop();\n"
+        "ok(sent2[2].accept === true && sent2[2].promptText === 'Ann', 'accept with a prompt answer');\n"
+        "await cdp.ensureAttached(9);\n"
+        "e = await fails(cdp.handleDialog(9));\n"
+        "ok(e.code === 'failed' && e.message.includes('shows no dialog'), 'no dialog: ' + e.message);\n"
+        "let seen = 0; const off = cdp.onDialog(() => { seen += 1; });\n"
+        "fire(3, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Sure?' }); off();\n"
+        "fire(4, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Sure?' });\n"
+        "ok(seen === 1, 'onDialog unsubscribes');\n"
+        "onDetach({ tabId: 3 }); cdp.clearTabData(4);\n"
+        "ok(cdp.getOpenDialog(3) === null && cdp.getOpenDialog(4) === null, 'detach and tab cleanup forget the dialog');\n"
+        "say('cdp-ok');\n"
+    )
+    cdp_probe_file = os.path.join(SP, "cdp_probe.mjs")
+    with open(cdp_probe_file, "w", encoding="utf-8") as f:
+        f.write(cdp_probe)
+    r_cdp = subprocess.run([js_engine, cdp_probe_file] if node_bin else [js_engine, "-m", cdp_probe_file],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    check(f"cdp.js: time limits, dialog tracking and answers ({'Node' if node_bin else 'JavaScriptCore'})",
+          r_cdp.returncode == 0 and "cdp-ok" in r_cdp.stdout, (r_cdp.stdout + r_cdp.stderr)[-800:])
+else:
+    print("⏭️  no JS engine — skipping the cdp.js time-limit test")
+
+# ── self_update.js: the unpacked extension reloads itself into a newer copy of its folder, only when idle ──
+if js_engine:
+    def spec_of(name: str) -> str:
+        path = str(pathlib.Path(os.path.join(EXT, name)).resolve())
+        return pathlib.Path(path).as_uri() if node_bin else path
+    su_probe = (
+        "const say = typeof print === 'function' ? print : console.log;\n"
+        "function ok(c, m) { if (!c) throw new Error('FAIL ' + m); }\n"
+        f"const su = await import({json.dumps(spec_of('self_update.js'))});\n"
+        f"const i18n = await import({json.dumps(spec_of('i18n.js'))});\n"
+        "const local = { version: '0.35.0', source: 'local', downloadUrl: '' };\n"
+        "const base = { update: local, currentVersion: '0.34.0', installType: 'development', seenAt: 1000, now: 1000 + su.SETTLE_MS };\n"
+        "const plan = (extra) => su.selfUpdatePlan(Object.assign({}, base, extra));\n"
+        "ok(plan({}).action === 'reload', 'idle, settled, unpacked, local: reload');\n"
+        "ok(plan({ now: 1000 + su.SETTLE_MS - 1 }).why === 'settle', 'a version seen a moment ago waits for the folder to settle');\n"
+        "ok(plan({ busy: true }).why === 'busy' && plan({ busy: true }).action === 'wait', 'an agent command or chat turn: wait');\n"
+        "ok(plan({ openViews: 1 }).why === 'open', 'its side panel or settings open: wait (a reload would close them)');\n"
+        "ok(plan({ update: { version: '0.35.0', source: 'remote', downloadUrl: 'http://x/extension.zip' } }).action === 'none', 'a LAN hub: its folder is elsewhere');\n"
+        "ok(plan({ installType: 'normal' }).why === 'packed', 'not unpacked: no self-reload');\n"
+        "ok(plan({ tried: { from: '0.34.0', to: '0.35.0' } }).why === 'tried', 'reloaded once into the same version: never loops');\n"
+        "ok(plan({ tried: { from: '0.34.0', to: '0.34.5' } }).action === 'reload', 'a newer target is tried again');\n"
+        "ok(plan({ update: { version: '', source: '' } }).action === 'none', 'nothing newer: nothing to do');\n"
+        "const self = i18n.updateBannerModel({ updateAvailable: '0.35.0', updateSource: 'local', selfUpdate: 'open' });\n"
+        "ok(self.visible && self.message.includes('0.35.0') && self.message.includes('by itself'), 'banner: it loads by itself ' + self.message);\n"
+        "const manual = i18n.updateBannerModel({ updateAvailable: '0.35.0', updateSource: 'local', selfUpdate: 'tried' });\n"
+        "ok(manual.message === 'Update ready — press Reload', 'banner after a reload that did not take: press Reload');\n"
+        "say('self-update-ok');\n"
+    )
+    su_file = os.path.join(SP, "self_update_probe.mjs")
+    with open(su_file, "w", encoding="utf-8") as f:
+        f.write(su_probe)
+    r_su = subprocess.run([js_engine, su_file] if node_bin else [js_engine, "-m", su_file],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    check(f"self_update.js: reload only when idle, settled, unpacked and local, never twice; banner text "
+          f"({'Node' if node_bin else 'JavaScriptCore'})",
+          r_su.returncode == 0 and "self-update-ok" in r_su.stdout, (r_su.stdout + r_su.stderr)[-800:])
+check("background.js reloads itself through self_update.js on the 30 s alarm and after hub, op, chat and panel changes",
+      "selfUpdatePlan(" in bg_src if (bg_src := read_text(os.path.join(EXT, "background.js"))) else False)
+check("… it counts queued commands, asks Chrome which of its pages are open, and is told about the update afterwards",
+      "queuedOps += 1" in bg_src and "chrome.runtime.getContexts" in bg_src and "chrome.management.getSelf()" in bg_src
+      and "refreshLocalVersions()" in bg_src and "announceUpdate(details)" in bg_src and "scheduleSelfUpdateCheck(1500)" in bg_src)
+locales_ok = all(k in json.loads(read_text(os.path.join(EXT, "_locales", lg, "messages.json")))
+                 for lg in ("en", "ru") for k in ("updateSelfBanner", "notifUpdatedTitle", "notifUpdatedText"))
+check("self-update strings exist in en and ru", locales_ok)
+
+# background.js: one op per command with a deadline, so a stuck op can't hold the queue; the hub sends its limit
+bg_src = read_text(os.path.join(EXT, "background.js"))
+check("background.js gives each op the hub's time limit (from arrival) and says why it ran out",
+      "msg.receivedAt = Date.now()" in bg_src and "Promise.race" in bg_src and "OP_DEADLINE" in bg_src
+      and "stuckOpError" in bg_src and "Number(msg.timeout_ms)" in bg_src and 'case "dialog":' in bg_src
+      and "err instanceof cdp.CdpError" in bg_src, "")
+
 print("ALL OK" if ok else "FAILURES")
 sys.exit(0 if ok else 1)

@@ -1,5 +1,5 @@
 """Every script of the plugin: it parses, and no function uses a name that nothing defines (a forgotten import)."""
-import ast, builtins, os, subprocess, symtable, sys
+import ast, builtins, os, re, subprocess, symtable, sys
 PLUGIN, SP = sys.argv[1], sys.argv[2]
 ROOT = os.path.dirname(PLUGIN)
 ok = True
@@ -139,6 +139,22 @@ with open(probe3, "w", encoding="utf-8") as f:
             "subprocess.run(['open', '-a', 'App'])  # window: wanted\n")
 check("the check itself catches a subprocess call without CREATE_NO_WINDOW",
       windowed_subprocesses(probe3) == [f"{label(probe3)}:2"], windowed_subprocesses(probe3))
+# DETACHED_PROCESS (0x8) ORed with CREATE_NO_WINDOW voids it: the process gets no console, and each console program it
+# starts opens a window (a browser hub flashed PowerShell twice a minute). A long-lived helper takes a hidden console.
+DETACHED_OR = re.compile(r"0x0*8\s*\||\|\s*0x0*8\b")
+def detached_no_window(path):
+    with open(path, encoding="utf-8") as f:
+        return [f"{label(path)}:{i}" for i, line in enumerate(f, 1)
+                if DETACHED_OR.search(line) and re.search(r"0x0*8000000|NO_WINDOW", line)]
+det_bad = [x for p in plugin_files if _in_no_window_scope(p) for x in detached_no_window(p)]
+check("no helper ORs DETACHED_PROCESS with CREATE_NO_WINDOW (Windows ignores the latter then)", not det_bad, det_bad)
+probe4 = os.path.join(SP, "probe4.py")
+with open(probe4, "w", encoding="utf-8") as f:
+    f.write("flags = 0x00000008 | 0x00000200 | 0x08000000\n"
+            "flags = 0x08000000 | 0x00000200\n"
+            "mode = 0x00000008 if gui else 0x08000000\n")
+check("the check itself catches DETACHED_PROCESS | CREATE_NO_WINDOW", detached_no_window(probe4) == [f"{label(probe4)}:1"],
+      detached_no_window(probe4))
 # /handoff's list of recent work: crashed with a NameError from 0.11.0 to 0.15.0 whenever there was something to list
 ws = os.path.join(SP, "hf_ws"); os.makedirs(ws)
 sys.path.insert(0, os.path.join(PLUGIN, "skills", "memory", "scripts")); sys.path.insert(0, os.path.join(PLUGIN, "hooks"))

@@ -111,6 +111,7 @@ const FALLBACK_STRINGS = {
   workspaceProjectsGroup: "Projects",
   menuClearSite: "Clear this site's conversations",
   updateReadyBanner: "Update ready — press Reload",
+  updateSelfBanner: "Version $1 loads by itself once the extension is idle (with this panel closed) — or press Reload now",
   updateRemoteBanner: "Version $1 is on the hub: download it, unzip over this extension's folder, then press Reload",
   downloadUpdateButton: "Download",
   reloadButton: "Reload",
@@ -336,10 +337,13 @@ export function updateBannerModel(st) {
     return { visible: false, remote: false, message: "", downloadUrl: "" };
   }
   const isRemote = st.updateSource === "remote" && Boolean(st.updateDownloadUrl);
+  // a newer copy of this computer's folder loads by itself once the extension is idle (self_update.js)
+  const selfLoads = !isRemote && ["busy", "open", "settle"].includes(String(st.selfUpdate || ""));
   return {
     visible: true,
     remote: isRemote,
-    message: isRemote ? msg("updateRemoteBanner", [version]) : msg("updateReadyBanner"),
+    message: isRemote ? msg("updateRemoteBanner", [version])
+      : selfLoads ? msg("updateSelfBanner", [version]) : msg("updateReadyBanner"),
     downloadUrl: isRemote ? String(st.updateDownloadUrl) : "",
   };
 }

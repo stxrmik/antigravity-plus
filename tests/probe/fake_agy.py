@@ -297,6 +297,53 @@ def main() -> int:
         "total_tokens": 12250,
     }
 
+    wait_kind = next((k for k in ("SCENARIO_WAIT_DETACHED", "SCENARIO_OPEN_CMD_OK", "SCENARIO_OPEN_CMD", "SCENARIO_BG_WOKEN")
+                      if k in prompt), "")
+    if wait_kind:
+        # A turn that ends waiting. WAIT_DETACHED: the agent started a process detached and says it waits (nothing wakes
+        # it). OPEN_CMD: an older agy (1.5.19) ended the turn with the command's step still ACTIVE; OPEN_CMD_OK: the same,
+        # but the agent reported ✅. BG_WOKEN: agy 1.5.24 as seen live — it waits for the background command, then wakes
+        # the agent with the result in a system message, and the agent answers again.
+        def ev(**body) -> None:
+            emit({"event": "step_update", "step_update": dict({"conversation_id": cid}, **body)})
+
+        def say(text: str) -> None:
+            ev(step_index=next_step(), state="DONE", step_type="agent_response", text_delta=text, duration_seconds=0.1,
+               usage=step_usage)
+
+        if wait_kind == "SCENARIO_WAIT_DETACHED":
+            line = "Start-Process build.bat -ArgumentList assets"
+            ev(step_index=next_step(), state="DONE", step_type="tool", tool_name="run_command",
+               tool_info={"name": "run_command", "parameters": {"CommandLine": line},
+                          "output": "Command exited with code 0.\n\nCommand output:\n"})
+            response = "Ожидаю завершения build.bat assets…"
+            say(response)
+        elif wait_kind in ("SCENARIO_OPEN_CMD", "SCENARIO_OPEN_CMD_OK"):
+            ev(step_index=next_step(), state="ACTIVE", step_type="tool", tool_name="run_command",
+               tool_info={"name": "run_command", "parameters": {"CommandLine": "sleep 600; make assets"}})
+            ev(step_index=next_step(), state="DONE", step_type="system_message", duration_seconds=0)
+            response = "✅ Assets are built: 3 files." if wait_kind == "SCENARIO_OPEN_CMD_OK" else "Started the asset build."
+            say(response)
+        else:
+            bg = next_step()
+            line = "sleep 45; echo BG-DONE"
+            ev(step_index=bg, state="ACTIVE", step_type="tool", tool_name="run_command",
+               tool_info={"name": "run_command", "parameters": {"CommandLine": line}})
+            say("Waiting for the command.")
+            sys.stderr.write("root agent idle; waiting up to 5m0s for 1 background task(s)\n")
+            sys.stderr.flush()
+            ev(step_index=bg, state="DONE", step_type="tool", tool_name="run_command",
+               tool_info={"name": "run_command", "parameters": {"CommandLine": line},
+                          "output": "Duration: 45s\nCommand exited with code 0.\n\nCommand output:\nBG-DONE\n"})
+            ev(step_index=next_step(), state="DONE", step_type="system_message", duration_seconds=0)
+            response = "The background command completed (exit code 0) with output: BG-DONE"
+            say(response)
+        save_state(state_dir, cid, step, turns)
+        emit({"event": "result", "result": {"conversation_id": cid, "status": "SUCCESS", "response": response,
+                                            "duration_seconds": round(time.monotonic() - t0, 2), "num_turns": turns,
+                                            "usage": step_usage}})
+        return 0
+
     if "SCENARIO_QUESTION" in prompt:
         wire = json.dumps({"to_claude_code": "question", "id": "abc12345", "text": "Which name?"})
         emit({

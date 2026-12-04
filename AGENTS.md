@@ -1,6 +1,6 @@
 # Antigravity Plus
 
-Claude Code-style discipline plugin (`0.33.0`) for **Google Antigravity** Desktop 2.x and the **Antigravity CLI** `agy` (verified: Desktop 2.35.2, CLI 1.5.18): 37 skills, 7 subagents, 6 hooks (5 events), 22-tool bundled stdio MCP server, always-on rules, 4-tab Control Center sidecar (Desktop), selectable **modules** (`modules.py`), a two-way **Claude Code ↔ Antigravity** bridge. Python 3.8+ stdlib (+ Node 24 for the sidecar); macOS, Linux, Windows.
+Claude Code-style discipline plugin (`0.34.0`) for **Google Antigravity** Desktop 2.x and the **Antigravity CLI** `agy` (verified: Desktop 2.35.2, CLI 1.5.18): 37 skills, 7 subagents, 6 hooks (5 events), 22-tool bundled stdio MCP server, always-on rules, 4-tab Control Center sidecar (Desktop), selectable **modules** (`modules.py`), a two-way **Claude Code ↔ Antigravity** bridge. Python 3.8+ stdlib (+ Node 24 for the sidecar); macOS, Linux, Windows.
 
 ## Commands
 - Install / update (`~/.gemini/config/plugins/antigravity-plus`, Desktop & CLI): `./install.sh` (Win: `.\install.cmd` / `python3 install.py`); `--choose`, `--list`, `--modules core,git`, `--without mobile`, `--all`, `--no-claude`, `--lang ru|en`, `--plain`, `--demo`; choice in `~/.gemini/antigravity-plus/modules.json`; `claude` → `~/.claude/skills/antigravity`

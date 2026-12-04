@@ -82,7 +82,8 @@ choice → OS UI language (macOS, Windows) → environment locale → English (R
 
 In interactive mode (and after `--update`), the installer checks the Chrome extension for the `browser` module itself:
 if not connected, it asks, opens `chrome://extensions`, copies the folder path to the clipboard, and waits for a
-connection (Enter to skip); if an older version is connected, it asks you to press Reload. When Antigravity CLI is
+connection (Enter to skip); if an older version is connected, it restarts the browser hub on the new code and waits for
+the extension to update itself (0.34+; an older one needs one press of Reload). When Antigravity CLI is
 installed, it also asks whether to allow plugin tools in Antigravity CLI background tasks (default: yes) and separately
 the browser (default: no).
 What you don't choose isn't installed: its commands, subagents, rules and side panel never reach Antigravity or its
@@ -248,6 +249,10 @@ they install the saved choice.
   by itself with a short «go on», up to 2 times (`run --retries N`, `delegate.py settings --retries N`). A background
   supervisor does this even when nothing waits for the task. The report quotes the error instead of an empty «no
   final message». Quota, permission and unknown-model errors aren't retried, and the report says why.
+- **A CLI turn that ends waiting isn't done.** When the agent starts a process around `run_command` (`start`,
+  `Start-Process`, `nohup … &`) and ends its turn with «Waiting for …» and no ✅/⚠️/⛔, nothing wakes it; an older agy
+  also ended a turn while its command still ran. The bridge wakes such an agent with one more turn (from the same
+  `--retries`); with none left the report says «ended its turn waiting» instead of ✅.
 - Commands the agent sent to the background show up in the report: how long each has run, its last line of output,
   its log file and its processes (PIDs). So you can see what a `background` task waits for, and what to say about a
   command that hangs.
@@ -808,8 +813,9 @@ trees (`[r12]`), click, type, press keys, take screenshots (`shots/`), and inspe
 
 - **Extension install:** locally — `chrome://extensions` → Developer mode → Load unpacked → the permanent folder
   `~/.gemini/antigravity-plus/browser/extension` (Windows: `%USERPROFILE%\.gemini\antigravity-plus\browser\extension`;
-  `browser.py extension` prints it). Plugin updates refresh it in place so Chrome never loses the extension — just press
-  **Reload**. On another device — after `browser.py lan on`, open `http://<HUB_IP>:8765/`, download `extension.zip`, and
+  `browser.py extension` prints it). Load unpacked is a one-time step: plugin updates refresh the folder in place, and the
+  extension reloads itself into the new version once it's idle — no agent command or chat turn running, its side panel
+  and settings closed (until then its banner says it loads by itself, or press Reload). On another device — after `browser.py lan on`, open `http://<HUB_IP>:8765/`, download `extension.zip`, and
   load unpacked (the update banner on a LAN device links to `extension.zip` too). When no browser is connected, the
   agent and `/doctor` suggest the next step (install the extension, open Chrome, or `pair` for LAN).
 - **Pairing and JavaScript:** `browser.py pair` prints a one-time 6-digit code (10 min); `browser.py lan on|off` toggles `0.0.0.0`

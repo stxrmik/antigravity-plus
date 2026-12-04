@@ -125,8 +125,8 @@ try:
     compat.WINDOWS = True
     check("no_window() on Windows returns CREATE_NO_WINDOW (0x08000000)",
           compat.no_window() == {"creationflags": 0x08000000}, compat.no_window())
-    check("no_window(flags) on Windows ORs with existing flags without losing them",
-          compat.no_window(0x00000200 | 0x00000008) == {"creationflags": 0x08000208},
+    check("no_window(flags) on Windows ORs with existing flags and drops DETACHED_PROCESS (it voids CREATE_NO_WINDOW)",
+          compat.no_window(0x00000200 | 0x00000008) == {"creationflags": 0x08000200},
           compat.no_window(0x00000200 | 0x00000008))
     compat.WINDOWS = False
     check("no_window() on non-Windows returns {}", compat.no_window() == {}, compat.no_window())

@@ -452,6 +452,28 @@
       }
     }
   },
+  "updateSelfBanner": {
+    "message": "Версия $VERSION$ загрузится сама, когда расширение освободится (панель закрыта), — или нажмите «Обновить» сейчас",
+    "placeholders": {
+      "version": {
+        "content": "$1"
+      }
+    }
+  },
+  "notifUpdatedTitle": {
+    "message": "Расширение Antigravity Plus обновлено"
+  },
+  "notifUpdatedText": {
+    "message": "Версия $FROM$ → $TO$",
+    "placeholders": {
+      "from": {
+        "content": "$1"
+      },
+      "to": {
+        "content": "$2"
+      }
+    }
+  },
   "downloadUpdateButton": {
     "message": "Скачать"
   },

@@ -603,6 +603,8 @@ _saved_ext = {
     "KeyReader": _inst.tui.KeyReader,
     "EXT_WAIT": _inst.EXT_WAIT,
     "EXT_WAIT_KNOWN": _inst.EXT_WAIT_KNOWN,
+    "EXT_WAIT_SELF": _inst.EXT_WAIT_SELF,
+    "restart_stale_hub": _inst.restart_stale_hub,
     "no_ensure": os.environ.get("AGP_BROWSER_NO_ENSURE"),
 }
 _t_en = _inst.UI_TEXT["en"]
@@ -612,12 +614,15 @@ try:
     _inst.extensions_page = lambda: ("Google Chrome", "chrome://extensions", ["open", "-a", "Google Chrome", "chrome://extensions"])
     _inst.EXT_WAIT = 0.08
     _inst.EXT_WAIT_KNOWN = 0.08
+    _inst.EXT_WAIT_SELF = 0.08
 
     def _run_case(hub_responses: list, cli_responses: list | None = None, confirms: list | None = None,
                   keys: list | None = None, rich: bool = True, interactive: bool = True,
                   no_ensure: str | None = None, want_ver: str = "0.32.0",
-                  fail_on_confirm: bool = False, launch_fn=None):
+                  fail_on_confirm: bool = False, launch_fn=None, restart_result: str = ""):
         hub_calls: list = []
+        restart_calls: list = []
+        _inst.restart_stale_hub = lambda v: (restart_calls.append(v), restart_result)[1]
         cli_calls: list = []
         launch_calls: list = []
         copy_calls: list = []
@@ -660,6 +665,7 @@ try:
         else:
             os.environ["AGP_BROWSER_NO_ENSURE"] = no_ensure
         ui = _FakeUI(rich=rich, interactive=interactive, confirms=confirms)
+        ui.restart_calls = restart_calls  # type: ignore[attr-defined]
         if fail_on_confirm:
             orig_confirm = ui.confirm
 
@@ -746,19 +752,59 @@ try:
           res_hs == ("ok", "0.32.0") and cli_hs == [("ensure",), ("hub", "stop")],
           (res_hs, cli_hs))
 
-    # 10f. Connected but older -> note Reload, waits and gets new version -> ok, no confirm
+    # 10f. Connected but older -> the hub moves to the new code, the extension updates itself -> ok, no Reload asked
     res_old, ui_old, _, _, ln_old, cp_old, _ = _run_case([
         {"pid": 4242, "port": 8765},
         {"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.31.0"}]},
         {"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.31.0"}]},
         {"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.32.0"}]},
     ])
-    check("chrome_extension: older connected -> Reload note + wait -> ok, no confirm/launch/copy",
+    check("chrome_extension: older connected -> «updates itself» note + wait -> ok, no Reload, no confirm/launch/copy",
           res_old == ("ok", "0.32.0")
           and not ui_old.confirm_calls and not ln_old and not cp_old
-          and any("Reload" in txt for _, txt in ui_old.notes)
-          and ui_old.steps[0][1] == "skip" and ui_old.steps[-1][1] == "ok",
-          (res_old, ui_old.notes, ui_old.steps))
+          and [txt for _, txt in ui_old.notes] == [_t_en["ext_self"].format(new="0.32.0")]
+          and ui_old.steps[0][1] == "skip" and ui_old.steps[-1] == (_t_en["ext_wait_self"], "ok", _t_en["ext_ok"].format(name="Chrome", v="0.32.0"))
+          and ui_old.restart_calls == [_inst.version_of(_inst.DEST)],
+          (res_old, ui_old.notes, ui_old.steps, ui_old.restart_calls))
+
+    # 10f2. Older and it doesn't update itself (an extension before 0.34, or its panel stays open) -> Reload note -> ok
+    res_rl, ui_rl, _, _, _, _, _ = _run_case(
+        [{"pid": 4242, "port": 8765}]
+        + [{"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.31.0"}]}] * 12
+        + [{"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.32.0"}]}] * 30,
+    )
+    check("chrome_extension: older that doesn't update itself -> quiet skip, then the Reload note and wait -> ok",
+          res_rl == ("ok", "0.32.0")
+          and [txt for _, txt in ui_rl.notes] == [_t_en["ext_self"].format(new="0.32.0"),
+                                                 _t_en["ext_reload"].format(page="chrome://extensions", new="0.32.0")]
+          and (_t_en["ext_wait_self"], "skip", _t_en["ext_timeout"].format(n=1)) in ui_rl.steps
+          and ui_rl.steps[-1][0] == _t_en["ext_wait_reload"] and ui_rl.steps[-1][1] == "ok",
+          (res_rl, ui_rl.notes, ui_rl.steps))
+
+    # 10f3. Enter while it waits for the self-update -> skipped, no Reload fallback
+    res_se, ui_se, _, _, _, _, _ = _run_case(
+        [{"pid": 4242, "port": 8765}]
+        + [{"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.31.0"}]}] * 10,
+        keys=[["enter"]],
+    )
+    check("chrome_extension: Enter during the self-update wait -> todo, no Reload note",
+          res_se == ("todo", "") and [txt for _, txt in ui_se.notes] == [_t_en["ext_self"].format(new="0.32.0")]
+          and ui_se.steps[-1] == (_t_en["ext_wait_self"], "skip", _t_en["ext_skipped"]),
+          (res_se, ui_se.notes, ui_se.steps))
+
+    # 10f4. A hub on older code is restarted first (said in the step); one the step started itself is not
+    res_rs, ui_rs, _, _, _, _, _ = _run_case([
+        {"pid": 4242, "port": 8765},
+        {"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.32.0"}]},
+    ], restart_result="restarted")
+    res_st, ui_st, _, _, _, _, _ = _run_case(
+        [None, {"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.32.0"}]}],
+        [{"ok": True}, {"ok": True}],
+    )
+    check("chrome_extension: a running hub is moved to the new code first; a hub it starts isn't",
+          res_rs == ("ok", "0.32.0") and len(ui_rs.restart_calls) == 1 and not ui_st.restart_calls
+          and res_st == ("ok", "0.32.0"),
+          (res_rs, ui_rs.restart_calls, ui_st.restart_calls))
 
     # 10g. Previously paired, away -> waits EXT_WAIT_KNOWN, reconnects with >= want -> ok, no confirm
     res_aw, ui_aw, _, _, ln_aw, cp_aw, _ = _run_case([
@@ -779,11 +825,11 @@ try:
         {"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.31.0"}]},
         {"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.32.0"}]},
     ])
-    check("chrome_extension: known away reconnects older -> skip (not ok) + Reload -> ok",
+    check("chrome_extension: known away reconnects older -> skip (not ok) + it updates itself -> ok",
           res_ao == ("ok", "0.32.0")
           and not ui_ao.confirm_calls and not ln_ao and not cp_ao
           and ui_ao.steps[1][1] == "skip" and "0.31.0" in ui_ao.steps[1][2]
-          and any("Reload" in txt for _, txt in ui_ao.notes)
+          and any("updates itself" in txt for _, txt in ui_ao.notes)
           and ui_ao.steps[-1][1] == "ok",
           (res_ao, ui_ao.steps, ui_ao.notes))
 
@@ -873,6 +919,8 @@ finally:
     _inst.tui.KeyReader = _saved_ext["KeyReader"]
     _inst.EXT_WAIT = _saved_ext["EXT_WAIT"]
     _inst.EXT_WAIT_KNOWN = _saved_ext["EXT_WAIT_KNOWN"]
+    _inst.EXT_WAIT_SELF = _saved_ext["EXT_WAIT_SELF"]
+    _inst.restart_stale_hub = _saved_ext["restart_stale_hub"]
     if _saved_ext["no_ensure"] is None:
         os.environ.pop("AGP_BROWSER_NO_ENSURE", None)
     else:

@@ -43,6 +43,54 @@ check("mcp_config.json and mcp/server.py are installed", os.path.isfile(os.path.
       and tools_srv.get("command") == ("py" if os.name == "nt" else "python3")
       and "${PLUGIN_ROOT}/mcp/server.py" in (tools_srv.get("args") or []), mcp_cfg)
 import install as inst_mod
+_ord_src, _ord_dst = os.path.join(SP, "ord-src"), os.path.join(SP, "ord-dst")
+for _rel in ("manifest.json", "b.js", "sub/c.js", "a.js"):
+    os.makedirs(os.path.dirname(os.path.join(_ord_src, _rel)), exist_ok=True)
+    with open(os.path.join(_ord_src, _rel), "w", encoding="utf-8") as _f:
+        _f.write(_rel)
+_order: list = []
+_real_copy = inst_mod.shutil.copy2
+inst_mod.shutil.copy2 = lambda s, d, *a, **k: (_order.append(os.path.basename(d)), _real_copy(s, d, *a, **k))[1]
+try:
+    inst_mod.sync(_ord_src, _ord_dst)
+finally:
+    inst_mod.shutil.copy2 = _real_copy
+check("install.sync writes manifest.json last (the Chrome extension reloads itself on its new version)",
+      len(_order) == 4 and _order[-1] == "manifest.json", _order)
+sys.path.insert(0, os.path.join(PLUGIN, "skills", "update", "scripts"))
+import update as upd_mod  # noqa: E402
+_order.clear()
+upd_mod.shutil.copy2 = lambda s, d, *a, **k: (_order.append(os.path.basename(d)), _real_copy(s, d, *a, **k))[1]
+try:
+    upd_mod.mirror(_ord_src, os.path.join(SP, "ord-dst2"))
+finally:
+    upd_mod.shutil.copy2 = _real_copy
+check("update.mirror (rollback) writes manifest.json last too",
+      len(_order) == 4 and _order[-1].startswith("manifest.json"), _order)
+
+_calls: list = []
+_saved = (inst_mod.hub_get, inst_mod.browser_cli, inst_mod.HUB_BACK, os.environ.pop("AGP_BROWSER_NO_ENSURE", None))
+try:
+    inst_mod.HUB_BACK = 0.3
+    inst_mod.browser_cli = lambda *a, **k: (_calls.append(a), {"ok": True})[1]
+    inst_mod.hub_get = lambda path, timeout=2.0: None
+    r_none = inst_mod.restart_stale_hub("0.34.0")
+    inst_mod.hub_get = lambda path, timeout=2.0: {"pid": 1, "version": "0.34.0"}
+    r_same = inst_mod.restart_stale_hub("0.34.0")
+    _alive = iter([{"pid": 1}, None, None, None, None, None, None, None])
+    inst_mod.hub_get = lambda path, timeout=2.0: next(_alive, None)
+    r_old = inst_mod.restart_stale_hub("0.34.0")
+    os.environ["AGP_BROWSER_NO_ENSURE"] = "1"
+    r_test = inst_mod.restart_stale_hub("0.34.0")
+finally:
+    inst_mod.hub_get, inst_mod.browser_cli, inst_mod.HUB_BACK, _env = _saved
+    os.environ.pop("AGP_BROWSER_NO_ENSURE", None)
+    if _env is not None:
+        os.environ["AGP_BROWSER_NO_ENSURE"] = _env
+check("restart_stale_hub: none running or already current → nothing; an older one (no version) → stop, then ensure "
+      "when it doesn't come back by itself; tests → nothing",
+      r_none == "" and r_same == "" and r_old == "restarted" and r_test == ""
+      and _calls == [("hub", "stop"), ("ensure",)], (r_none, r_same, r_old, r_test, _calls))
 tmp_mcp = os.path.join(SP, "mcp-win")
 os.makedirs(tmp_mcp, exist_ok=True)
 shutil.copyfile(os.path.join(PLUGIN, "mcp_config.json"), os.path.join(tmp_mcp, "mcp_config.json"))

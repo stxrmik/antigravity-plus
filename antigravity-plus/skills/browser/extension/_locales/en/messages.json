@@ -452,6 +452,28 @@
       }
     }
   },
+  "updateSelfBanner": {
+    "message": "Version $VERSION$ loads by itself once the extension is idle (with this panel closed) — or press Reload now",
+    "placeholders": {
+      "version": {
+        "content": "$1"
+      }
+    }
+  },
+  "notifUpdatedTitle": {
+    "message": "Antigravity Plus extension updated"
+  },
+  "notifUpdatedText": {
+    "message": "Version $FROM$ → $TO$",
+    "placeholders": {
+      "from": {
+        "content": "$1"
+      },
+      "to": {
+        "content": "$2"
+      }
+    }
+  },
   "downloadUpdateButton": {
     "message": "Download"
   },

@@ -168,6 +168,9 @@ UI_TEXT = {
         "ext_copied_win": "Путь уже скопирован: в окне выбора нажмите Alt+D (или Ctrl+L), вставьте (Ctrl+V) и Enter, потом «Выбор папки».",
         "ext_copied_linux": "Путь уже скопирован: в окне выбора нажмите Ctrl+L, вставьте и нажмите Enter.",
         "ext_reload": "Нажмите Reload в боковой панели расширения (или на {page}) — оно загрузит версию {new}.",
+        "ext_self": "Расширение обновится до {new} само, как только освободится (если его боковая панель открыта — закройте её).",
+        "ext_wait_self": "Жду, пока расширение обновится само",
+        "ext_hub_restarted": "хаб браузера перезапущен на новой версии",
         "ext_wait": "Жду, пока расширение подключится", "ext_wait_known": "Жду браузер с расширением (если закрыт — откройте)",
         "ext_wait_reload": "Жду, пока расширение перезагрузится", "ext_skip_key": "Enter — пропустить",
         "ext_skipped": "пропущено", "ext_timeout": "не подключилось за {n} мин",
@@ -236,6 +239,9 @@ UI_TEXT = {
         "ext_copied_win": "The path is copied: in the folder dialog press Alt+D (or Ctrl+L), paste (Ctrl+V), Enter, then Select Folder.",
         "ext_copied_linux": "The path is copied: in the folder dialog press Ctrl+L, paste and press Enter.",
         "ext_reload": "Press Reload in the extension's side panel (or at {page}): it loads version {new}.",
+        "ext_self": "The extension updates itself to {new} as soon as it's idle (close its side panel if it's open).",
+        "ext_wait_self": "Waiting for the extension to update itself",
+        "ext_hub_restarted": "the browser hub restarted on the new version",
         "ext_wait": "Waiting for the extension to connect", "ext_wait_known": "Waiting for the browser with the extension (open it if it's closed)",
         "ext_wait_reload": "Waiting for the extension to reload", "ext_skip_key": "Enter: skip",
         "ext_skipped": "skipped", "ext_timeout": "didn't connect in {n} min",
@@ -271,6 +277,8 @@ def sync(src: str, dest: str, extra: Optional[Dict[str, str]] = None) -> int:
         os.makedirs(target, exist_ok=True)
         pairs += [(os.path.join(dp, fn), os.path.join(target, fn)) for fn in fns if not skipped(fn)]
     pairs += [(s, os.path.join(dest, rel)) for rel, s in extra.items()]
+    # the Chrome extension reloads itself when its manifest.json shows a newer version: write that file last
+    pairs.sort(key=lambda p: os.path.basename(p[1]) == "manifest.json")
     for s, d in pairs:
         if not os.path.exists(d) or not filecmp.cmp(s, d, shallow=False):
             os.makedirs(os.path.dirname(d), exist_ok=True)
@@ -1167,6 +1175,8 @@ def run_doctor(capture: bool) -> Tuple[int, str]:
 
 EXT_WAIT = 300.0  # seconds the interactive install waits for the Chrome extension to connect (Enter skips)
 EXT_WAIT_KNOWN = 40.0  # … for a browser set up here before: the extension looks for the hub every 30 s
+EXT_WAIT_SELF = 90.0  # … for a connected extension to reload itself to the new folder (it checks every 30 s, when idle)
+HUB_BACK = 8.0  # seconds a stopped hub may take to come back by itself (Antigravity Desktop restarts its sidecar)
 
 
 def browser_cli(*args: str, timeout: float = 20.0) -> Optional[dict]:
@@ -1217,6 +1227,26 @@ def hub_get(path: str, timeout: float = 2.0) -> Optional[dict]:
         return data if isinstance(data, dict) else None
     except (OSError, ValueError, urllib.error.URLError):
         return None
+
+
+def restart_stale_hub(version: str) -> str:
+    """A running browser hub keeps the code it started with: one older than `version` (an update) is stopped, so the
+    new code runs — Antigravity Desktop brings its sidecar back by itself, else `ensure` starts it. Its extensions
+    reconnect at once and learn the new extension folder's version. "restarted", "stopped" (none came back) or ""
+    (none running, already current, or tests)."""
+    if os.environ.get("AGP_BROWSER_NO_ENSURE") == "1":
+        return ""
+    st = hub_get("/api/status")
+    if st is None or (version and str(st.get("version") or "") == version):
+        return ""  # none running (the next start runs the new code), or it runs this version already
+    browser_cli("hub", "stop", timeout=20)
+    end = time.time() + HUB_BACK
+    while time.time() < end:
+        time.sleep(0.25)
+        if hub_get("/api/status", timeout=1.0) is not None:
+            return "restarted"
+    res = browser_cli("ensure", timeout=30) or {}
+    return "restarted" if res.get("ok") else "stopped"
 
 
 def version_ok(got_v: object, want: str) -> bool:
@@ -1305,8 +1335,10 @@ def copy_text(text: str) -> bool:
     return False
 
 
-def wait_extension(ui, t: dict, label: str, want: str, limit: float, min_ok: str = "") -> Optional[dict]:
-    """A step that waits for this computer's browser to connect with extension `want` or newer; Enter skips."""
+def wait_extension(ui, t: dict, label: str, want: str, limit: float, min_ok: str = "",
+                   quiet_timeout: bool = False, said: Optional[dict] = None) -> Optional[dict]:
+    """A step that waits for this computer's browser to connect with extension `want` or newer; Enter skips (then
+    said["skipped"] is True). `quiet_timeout`: running out of time is no warning — the caller has a next step."""
     if not (ui.rich and ui.caps.interactive):
         return None
     target = min_ok or want
@@ -1327,8 +1359,13 @@ def wait_extension(ui, t: dict, label: str, want: str, limit: float, min_ok: str
                     return got
                 if any(k in ("enter", "esc", "q", "s", "ctrl-c", "ctrl-d") for k in keys.read(1.0)):
                     s.skip(t["ext_skipped"])
+                    if said is not None:
+                        said["skipped"] = True
                     return None
-        s.warn(t["ext_timeout"].format(n=max(1, int(limit // 60))))
+        if quiet_timeout:
+            s.skip(t["ext_timeout"].format(n=max(1, int(limit // 60))))
+        else:
+            s.warn(t["ext_timeout"].format(n=max(1, int(limit // 60))))
     return None
 
 
@@ -1341,6 +1378,7 @@ def chrome_extension(ui, t: dict) -> Tuple[str, str]:
     want = extension_version_of(BROWSER_EXT)
     app, page, opener = extensions_page()
     if os.environ.get("AGP_BROWSER_NO_ENSURE") == "1" or not (ui.rich and ui.caps.interactive):
+        restart_stale_hub(version_of(DEST))  # nothing to ask: the hub still moves to the new code
         with ui.step(t["s_ext"]) as s:
             s.skip(t["ext_no_tty"])
         return "todo", ""
@@ -1353,6 +1391,9 @@ def chrome_extension(ui, t: dict) -> Tuple[str, str]:
                 if not res.get("ok"):
                     s.warn(t["ext_no_hub"].format(e=res.get("error") or "?"))
                     return "todo", ""
+            elif restart_stale_hub(version_of(DEST)) == "restarted":
+                s.update(t["ext_hub_restarted"])
+                time.sleep(2.0)  # its extensions reconnect within a second or two
             got, known, hub_ok = local_chrome()
             if not hub_ok:
                 s.warn(t["ext_no_hub"].format(e="unreachable"))
@@ -1366,10 +1407,14 @@ def chrome_extension(ui, t: dict) -> Tuple[str, str]:
             got = wait_extension(ui, t, t["ext_wait_known"], "", EXT_WAIT_KNOWN, min_ok=want)
             if got and version_ok(got.get("version"), want):
                 return "ok", str(got.get("version") or "?")
-        if got:  # connected, older: Reload loads the new files from the same folder
-            ui.note(t["ext_reload"].format(page=page, new=want))
-            got = wait_extension(ui, t, t["ext_wait_reload"], want, EXT_WAIT)
-            return ("ok", str(got.get("version") or "?")) if got else ("todo", "")
+        if got:  # connected, older: it reloads itself from the same folder when idle (0.34+); else Reload does it
+            ui.note(t["ext_self"].format(new=want))
+            said: dict = {}
+            done = wait_extension(ui, t, t["ext_wait_self"], want, EXT_WAIT_SELF, quiet_timeout=True, said=said)
+            if done is None and not said.get("skipped"):
+                ui.note(t["ext_reload"].format(page=page, new=want))
+                done = wait_extension(ui, t, t["ext_wait_reload"], want, EXT_WAIT)
+            return ("ok", str(done.get("version") or "?")) if done else ("todo", "")
         if not ui.confirm(t["ext_q"], default=True):
             return "todo", ""
         if not (ui.rich and ui.caps.interactive):
@@ -1475,6 +1520,7 @@ def install_plain(a, lang: str) -> int:
     make_executable()
     ext_changed = sync_browser_extension() if "browser" in chosen else None
     PROGRESS["copying"] = False
+    hub_said = restart_stale_hub(version_of(DEST)) if "browser" in chosen else ""
     mcp_said = refresh_mcp(mcp_before, lang)
 
     version_text = version_of(DEST) or "?"
@@ -1492,7 +1538,8 @@ def install_plain(a, lang: str) -> int:
     if "usage" in chosen:
         print("  panel  : sidecars/usage — side pane «Расход токенов» (Antigravity Desktop)")
     if ext_changed is not None:
-        print(f"  browser: {BROWSER_EXT} ({ext_changed} files updated) — Chrome extension (Load unpacked once, Reload after updates)")
+        print(f"  browser: {BROWSER_EXT} ({ext_changed} files updated) — Chrome extension (Load unpacked once; it updates "
+              "itself when idle)" + ("; the browser hub restarted on the new version" if hub_said == "restarted" else ""))
     if mcp_said:
         print(f"  mcp    : {mcp_said}")
     print(f"  data   : {DATA} (memory, settings, modules.json) + ~/.claude/projects/<project>/memory (shared with Claude Code)")

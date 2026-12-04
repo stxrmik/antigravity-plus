@@ -22,8 +22,9 @@ Prefer the MCP tools `browser_list`, `browser_page`, and `browser_act` when avai
      - macOS / Linux: `~/.gemini/antigravity-plus/browser/extension`
      - Windows: `%USERPROFILE%\.gemini\antigravity-plus\browser\extension`
      (Or run `browser.py extension` to sync it if missing and print the exact path.) Plugin installs, updates and
-     rollbacks refresh that folder in place without removing it, so Chrome never loses the extension — after an update,
-     just click **Reload** (or the **Reload** button in the extension's update banner). The extension automatically
+     rollbacks refresh that folder in place without removing it, so Chrome never loses the extension, and the extension
+     reloads itself into a newer version once it's idle (no agent command or chat turn running, its panel and settings
+     closed); **Reload** in its update banner does it at once. The extension automatically
      discovers the local hub (`127.0.0.1:8765…8769`, `GET /discover`) and auto-pairs over loopback without typing a code.
    - **On another device on the LAN:** enable LAN mode on the hub computer (step 2), open `http://<HUB_IP>:8765/` in
      that device's Chrome, download `extension.zip`, unzip it, then load it via **Load unpacked** in
@@ -75,7 +76,12 @@ Prefer the MCP tools `browser_list`, `browser_page`, and `browser_act` when avai
    (`[r12]`, `[r13]`, …), or `action="find"` / `action="text"` / `action="console"` / `action="network"`.
 3. **Act by ref:** `browser_act` (`browser.py act`) — `open`, `click`, `type`, `key`, `scroll`, `hover`, `select`,
    `wait`, `back`/`forward`/`reload`, `close`, `activate`, `eval` (only when **Allow JavaScript** is toggled on in
-   the extension).
+   the extension), `dialog`.
+   - Code `dialog`: the tab shows an alert, confirm, prompt or «Leave site?» and does nothing else until it is
+     answered. `dialog` dismisses it (Cancel / Stay on page); `accept` confirms — for «Leave site?» that drops the
+     page's unsaved changes, so ask the user first. Or carry on in a new tab: `open` with `new`.
+   - Code `page_busy`: the tab doesn't answer (a dialog, a long script, a frozen tab): take a `shot`, then answer the
+     dialog or use a new tab — don't repeat the same call.
 4. **Verify visually:** `browser_page` with `action="shot"` (`browser.py page --shot [--full]`) — saves a JPEG to
    `~/.gemini/antigravity-plus/browser/shots/` and returns the image so you can inspect the real rendered result.
 

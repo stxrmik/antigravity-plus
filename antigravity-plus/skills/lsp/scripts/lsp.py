@@ -2273,7 +2273,7 @@ def spawn(key: str, sid: str, lang: str, root: str, first: str) -> subprocess.Po
     kw: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
                 "cwd": root, "close_fds": True}
     if WINDOWS:
-        kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000  # detached, own group, no window
+        kw["creationflags"] = 0x00000200 | 0x08000000  # own group, a hidden console its servers inherit
     else:
         kw["start_new_session"] = True  # outlives the agent's command and its terminal
     return subprocess.Popen(cmd, **kw)

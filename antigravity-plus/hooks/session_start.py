@@ -560,7 +560,7 @@ def browser_section(spawn_ensure: bool = True) -> List[str]:
                 "close_fds": True,
             }
             if compat.WINDOWS:
-                kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000
+                kw["creationflags"] = 0x00000200 | 0x08000000  # own group, hidden console (no DETACHED_PROCESS)
             else:
                 kw["start_new_session"] = True
             subprocess.Popen([sys.executable, script, "ensure"], **kw)

@@ -2,13 +2,32 @@
 // - Attaches on first op, detaches on tab close / setting change / control off.
 // - Maintains per-tab ring buffers (200 entries) for console and network events.
 // - Dispatches real input events (mouse, keyboard, wheel, text), screenshots, and JS evaluation.
+// - Every command has a time limit, and a page's JavaScript dialog (alert, confirm, prompt, «Leave site?») is tracked:
+//   while one is open the page answers nothing, so a command fails at once with code "dialog" instead of hanging.
 
 import { parseKeyCombo } from "./keys.js";
 
 const CDP_VERSION = "1.3";
 const MAX_BUFFER = 200;
 
+// Time limits (ms). A page blocked by a dialog, a long script or a frozen renderer never answers a CDP command, and an
+// op waiting on one used to hang until the hub gave up after 30 s with no reason. Mutable for the tests.
+export const limits = {
+  enableMs: 3000,    // each Page/Runtime/Log/Network.enable on attach (non-fatal)
+  commandMs: 15000,  // any other CDP command unless the caller passes its own
+  scriptMs: 15000,   // chrome.scripting.executeScript (background.js)
+};
+
+export class CdpError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
 const attachedTabs = new Set();
+const openDialogs = new Map();  // tabId -> { type, message, url, defaultPrompt, since }
+const dialogListeners = new Set();
 const attachingTabs = new Map();
 const consoleBuffers = new Map();
 const networkBuffers = new Map();
@@ -51,6 +70,30 @@ function handleDebuggerEvent(source, method, params) {
   const tabId = source && source.tabId;
   if (!tabId) return;
   const now = Date.now();
+
+  if (method === "Page.javascriptDialogOpening") {
+    const d = {
+      type: String((params && params.type) || "alert"),
+      message: String((params && params.message) || ""),
+      url: String((params && params.url) || ""),
+      defaultPrompt: String((params && params.defaultPrompt) || ""),
+      since: now,
+    };
+    openDialogs.set(tabId, d);
+    for (const fn of Array.from(dialogListeners)) {
+      try {
+        fn(tabId, d);
+      } catch (_err) {
+        // A listener's error must not stop the others.
+      }
+    }
+    return;
+  }
+
+  if (method === "Page.javascriptDialogClosed") {
+    openDialogs.delete(tabId);
+    return;
+  }
 
   if (method === "Runtime.consoleAPICalled") {
     const args = Array.isArray(params.args) ? params.args.map(formatRemoteArg).join(" ") : "";
@@ -148,6 +191,7 @@ function handleDebuggerDetach(source) {
   const tabId = source && source.tabId;
   if (tabId) {
     attachedTabs.delete(tabId);
+    openDialogs.delete(tabId);
   }
 }
 
@@ -163,7 +207,7 @@ export async function ensureAttached(tabId) {
   }
   const task = (async () => {
     try {
-      await chrome.debugger.attach({ tabId }, CDP_VERSION);
+      await withTimeout(chrome.debugger.attach({ tabId }, CDP_VERSION), limits.commandMs, "attach timed out");
     } catch (err) {
       const msg = String(err && err.message ? err.message : err);
       if (!msg.includes("Already attached") && !msg.includes("Another debugger is already attached")) {
@@ -174,11 +218,12 @@ export async function ensureAttached(tabId) {
       }
     }
     attachedTabs.add(tabId);
-    for (const domain of ["Runtime.enable", "Log.enable", "Network.enable", "Page.enable"]) {
+    // Page first: its dialog events tell why the others may hang (Runtime.enable waits while a dialog is open).
+    for (const domain of ["Page.enable", "Runtime.enable", "Log.enable", "Network.enable"]) {
       try {
-        await chrome.debugger.sendCommand({ tabId }, domain, {});
+        await withTimeout(chrome.debugger.sendCommand({ tabId }, domain, {}), limits.enableMs, `${domain} timed out`);
       } catch (_err) {
-        // Non-fatal if a domain is transiently unavailable.
+        // Non-fatal if a domain is transiently unavailable or the page is blocked.
       }
     }
   })().finally(() => {
@@ -222,21 +267,124 @@ export function clearTabData(tabId) {
   networkBuffers.delete(tabId);
   networkInFlight.delete(tabId);
   attachedTabs.delete(tabId);
+  openDialogs.delete(tabId);
 }
 
-export async function sendCommand(tabId, method, params = {}) {
+export function getOpenDialog(tabId) {
+  return openDialogs.get(tabId) || null;
+}
+
+// fn(tabId, dialog) on every dialog that opens; returns the function that unsubscribes.
+export function onDialog(fn) {
+  dialogListeners.add(fn);
+  return () => dialogListeners.delete(fn);
+}
+
+function clip(text, n) {
+  const t = String(text || "").replace(/\s+/g, " ").trim();
+  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+}
+
+// What the agent reads when a tab waits on a dialog: what it says and how to get out of it.
+export function dialogError(tabId, d, doing = "") {
+  const kind = d.type === "beforeunload" ? "«Leave site?»" : d.type;
+  const said = d.message ? ` «${clip(d.message, 200)}»` : "";
+  const leave = d.type === "beforeunload"
+    ? "accept: true leaves the page and loses its unsaved changes — ask the user first"
+    : d.type === "alert" ? "accept: true presses OK" : "accept: true confirms (OK)";
+  return new CdpError(
+    "dialog",
+    `Tab ${tabId} shows a ${kind} dialog${said}${doing ? ` (${doing})` : ""}; the page does nothing else until it is ` +
+      `answered. browser_act action "dialog" answers it: by default it dismisses (Cancel / Stay on page), ${leave}. ` +
+      "Or work in a new tab: open with new: true.",
+  );
+}
+
+export function formatMs(ms) {
+  return ms < 1000 ? `${Math.round(ms)} ms` : `${Math.round(ms / 100) / 10} s`;
+}
+
+function busyError(tabId, what, ms) {
+  return new CdpError(
+    "page_busy",
+    `Tab ${tabId} didn't answer ${what} in ${formatMs(ms)}: a dialog the extension didn't see, a long ` +
+      "script or a frozen tab. Look at it (browser_page shot), answer a dialog with browser_act dialog, or open the " +
+      "page in a new tab (new: true).",
+  );
+}
+
+// A command that fails at once when the tab shows a dialog, as soon as one opens while it runs, and after `timeoutMs`
+// (default limits.commandMs) when the page doesn't answer.
+export async function sendCommand(tabId, method, params = {}, { timeoutMs = 0 } = {}) {
+  const answersDialog = method === "Page.handleJavaScriptDialog";
+  const open = openDialogs.get(tabId);
+  if (open && !answersDialog) {
+    throw dialogError(tabId, open);
+  }
   await ensureAttached(tabId);
+  const ms = Number(timeoutMs) > 0 ? Number(timeoutMs) : limits.commandMs;
+  const once = () => new Promise((resolve, reject) => {
+    let unsubscribe = () => {};
+    const timer = setTimeout(() => {
+      unsubscribe();
+      const d = openDialogs.get(tabId);
+      reject(d && !answersDialog ? dialogError(tabId, d) : busyError(tabId, method, ms));
+    }, ms);
+    if (!answersDialog) {
+      unsubscribe = onDialog((id, d) => {
+        if (id !== tabId) return;
+        clearTimeout(timer);
+        unsubscribe();
+        reject(dialogError(tabId, d));
+      });
+    }
+    chrome.debugger.sendCommand({ tabId }, method, params).then(
+      (val) => {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        unsubscribe();
+        reject(err);
+      },
+    );
+  });
   try {
-    return await chrome.debugger.sendCommand({ tabId }, method, params);
+    return await once();
   } catch (err) {
     const msg = String(err && err.message ? err.message : err);
     if (/not attached/i.test(msg)) {
       attachedTabs.delete(tabId);
       await ensureAttached(tabId);
-      return chrome.debugger.sendCommand({ tabId }, method, params);
+      return once();
     }
     throw err;
   }
+}
+
+// Answers the tab's JavaScript dialog: dismiss (Cancel / Stay on page) unless `accept`; `text` fills a prompt.
+export async function handleDialog(tabId, { accept = false, text } = {}) {
+  const d = openDialogs.get(tabId) || null;
+  const params = { accept: Boolean(accept) };
+  if (text != null && text !== "") params.promptText = String(text);
+  try {
+    await sendCommand(tabId, "Page.handleJavaScriptDialog", params);
+  } catch (err) {
+    const msg = String(err && err.message ? err.message : err);
+    if (/no dialog/i.test(msg)) {
+      openDialogs.delete(tabId);
+      throw new CdpError(
+        "failed",
+        `Tab ${tabId} shows no dialog the extension can answer: none is open, or it opened before the extension ` +
+          "attached to the tab — then only the user can answer it in Chrome.",
+      );
+    }
+    throw err;
+  }
+  openDialogs.delete(tabId);
+  return d ? { type: d.type, message: d.message, url: d.url } : { type: "", message: "", url: "" };
 }
 
 export function getConsoleEntries(tabId, { errors = false, limit = 50 } = {}) {
@@ -398,7 +546,7 @@ function jpegDimensionsFromBase64(b64) {
   return { width: 0, height: 0 };
 }
 
-function withTimeout(promise, ms, label) {
+export function withTimeout(promise, ms, label) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(label)), ms);
     promise.then(
@@ -562,12 +710,12 @@ export async function captureScreenshot(
   }
 }
 
-export async function evaluateJs(tabId, expression) {
+export async function evaluateJs(tabId, expression, { timeoutMs = 0 } = {}) {
   const res = await sendCommand(tabId, "Runtime.evaluate", {
     expression: String(expression || ""),
     returnByValue: true,
     awaitPromise: true,
-  });
+  }, { timeoutMs });
   if (res && res.exceptionDetails) {
     const desc =
       (res.exceptionDetails.exception && res.exceptionDetails.exception.description) ||

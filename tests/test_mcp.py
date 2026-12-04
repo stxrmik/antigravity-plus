@@ -6,8 +6,10 @@ the workspace, time limits sized from each script's worst case, a timeout that k
 cuts that keep stderr's end, json=true results without stderr, and clean EOF shutdown."""
 from __future__ import annotations
 
+import contextlib
 import http.server
 import importlib.util
+import io
 import json
 import os
 import queue
@@ -1236,11 +1238,64 @@ try:
         has_img = any(isinstance(c, dict) and c.get("type") == "image" and c.get("mimeType") == "image/jpeg" for c in c2)
         check(
             "browser_list, browser_page (with JPEG image block), and browser_act forward flags",
-            not e1 and json.loads(t1)["argv"] == ["list", "--json"]
+            not e1 and json.loads(t1)["argv"] == ["--json", "list"]
             and not e2 and has_img and "--shot" in json.loads(t2)["argv"] and "--full" in json.loads(t2)["argv"]
-            and not e3 and json.loads(t3)["argv"] == ["act", "--browser", "remote", "open", "http://localhost:5173", "--force", "--json"],
+            and not e3 and json.loads(t3)["argv"] == ["--json", "act", "--browser", "remote", "open", "http://localhost:5173", "--force"],
             (e1, t1, e2, c2, e3, t3),
         )
+        # every browser_act action's argv must parse in the real browser.py: a `--json` after `-- <text>` broke eval,
+        # key, hover, select and scroll-by-ref, and `type` typed it into the page
+        acts = {
+            "open": {"url": "https://example.com", "new": True},
+            "click": {"ref": "e3", "double": True},
+            "type": {"ref": "e5", "text": "--hello world", "submit": True},
+            "key": {"keys": "Enter"},
+            "scroll": {"ref": "e7", "down": 3},
+            "hover": {"ref": "e2"},
+            "select": {"ref": "e4", "value": "-1"},
+            "wait": {"text": "Done"},
+            "back": {},
+            "eval": {"expression": "-1 + 2"},
+            "dialog": {"accept": True, "text": "--Ann"},
+        }
+        b_spec = importlib.util.spec_from_file_location(
+            "agp_browser_cli", os.path.join(PLUGIN, "skills", "browser", "scripts", "browser.py"))
+        b_mod = importlib.util.module_from_spec(b_spec)
+        sys.path.insert(0, os.path.dirname(b_spec.origin))
+        try:
+            b_spec.loader.exec_module(b_mod)
+        finally:
+            sys.path.pop(0)
+        bad = []
+        for act, extra in acts.items():
+            ea, ta, _ = cli_b.call_tool("browser_act", {"action": act, "tab": 7, **extra})
+            argv = json.loads(ta)["argv"] if not ea else None
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    ns = b_mod._build_parser().parse_args(argv)
+            except (SystemExit, TypeError):
+                bad.append((act, argv))
+                continue
+            if not ns.json or ns.act_cmd != act or ns.tab != 7:
+                bad.append((act, argv, vars(ns)))
+            elif act == "type" and ns.parts != ["e5", "--hello world"]:
+                bad.append((act, ns.parts))
+            elif act == "eval" and ns.js != "-1 + 2":
+                bad.append((act, ns.js))
+            elif act == "dialog" and (ns.accept is not True or ns.text != "--Ann"):
+                bad.append((act, vars(ns)))
+        check("every browser_act action's argv parses in browser.py, with --json and the text intact", not bad, bad)
+        # an argument the tool doesn't know is ignored, with a note naming the near one (new_tab:true reused the tab)
+        _, r_nt = cli_b.call_tool("browser_act", {"action": "open", "url": "https://example.com", "new_tab": True})[1:]
+        nt_items = (r_nt.get("result") or {}).get("content") or []
+        nt_note = nt_items[-1].get("text", "") if nt_items else ""
+        check("browser_act notes an unknown argument and its near match (new_tab → new) and still runs",
+              len(nt_items) == 2 and json.loads(nt_items[0]["text"])["argv"][-1] == "https://example.com"
+              and "`new_tab` (did you mean `new`?)" in nt_note and not (r_nt.get("result") or {}).get("isError"),
+              nt_items)
+        _, r_ok = cli_b.call_tool("browser_act", {"action": "back"})[1:]
+        check("a call with known arguments only gets no note",
+              len((r_ok.get("result") or {}).get("content") or []) == 1, r_ok)
     finally:
         cli_b.close()
 

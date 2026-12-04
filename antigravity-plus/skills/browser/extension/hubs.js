@@ -662,6 +662,29 @@ export function createHubManager({
     }
   }
 
+  // The extension folder's version on each connected local hub, from its /discover (a hub that predates the field
+  // gives none): the plugin's installer updates the folder while the hub runs on. True when one changed.
+  async function refreshLocalVersions() {
+    let changed = false;
+    for (const h of hubs.values()) {
+      if (!isLocalHub(h) || h.status !== "connected") continue;
+      const base = hubHttpBase(h.address);
+      if (!base) continue;
+      try {
+        const res = await fetchJsonWithTimeout(`${base}/discover`, {}, DISCOVER_TIMEOUT_MS);
+        const v = res.ok && res.body && res.body.extension_version ? String(res.body.extension_version) : "";
+        if (v && v !== h.extensionVersion) {
+          h.extensionVersion = v;
+          changed = true;
+        }
+      } catch (_err) {
+        // The hub is restarting or busy: the next look (or its welcome) says.
+      }
+    }
+    if (changed) notifyChange();
+    return changed;
+  }
+
   function hasLocalHub() {
     for (const h of hubs.values()) {
       if ((h.where === "local" || isLoopbackAddress(h.address)) && h.status !== "unpaired") {
@@ -738,6 +761,7 @@ export function createHubManager({
     sendStateToAll,
     findHub,
     hasLocalHub,
+    refreshLocalVersions,
     hasConnectedHub,
     anyConnecting,
     publicHubs,

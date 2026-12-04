@@ -130,14 +130,16 @@ def browsers() -> List[str]:
 
 
 CREATE_NO_WINDOW = 0x08000000
+DETACHED_PROCESS = 0x00000008
 NO_WINDOW = {"creationflags": CREATE_NO_WINDOW} if WINDOWS else {}
 
 
 def no_window(flags: int = 0) -> dict:
-    """Subprocess kwargs that hide the console window on Windows (CREATE_NO_WINDOW = 0x08000000),
-    merging with any existing creationflags (DETACHED_PROCESS, CREATE_NEW_PROCESS_GROUP, etc.)."""
+    """Subprocess kwargs that hide the console window on Windows (CREATE_NO_WINDOW = 0x08000000), merged with
+    other creationflags (CREATE_NEW_PROCESS_GROUP, …). DETACHED_PROCESS is dropped: with it Windows ignores
+    CREATE_NO_WINDOW, and every console program the process starts (PowerShell, git) opens a window of its own."""
     if WINDOWS:
-        return {"creationflags": int(flags) | CREATE_NO_WINDOW}
+        return {"creationflags": (int(flags) & ~DETACHED_PROCESS) | CREATE_NO_WINDOW}
     return {}  # creationflags is Windows-only: anything but 0 makes subprocess raise ValueError elsewhere
 
 

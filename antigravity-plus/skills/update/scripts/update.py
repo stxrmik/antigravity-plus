@@ -477,19 +477,20 @@ def copy_tree(src: str, dest: str) -> None:
 
 
 def mirror(src: str, dest: str) -> None:
-    """Make `dest` hold exactly `src` (changed files replaced in place, missing ones removed)."""
+    """Make `dest` hold exactly `src` (changed files replaced in place, missing ones removed). manifest.json goes last:
+    the Chrome extension reloads itself when that file shows another version."""
+    pairs = []
     for dp, dns, fns in os.walk(src):
         dns[:] = [d for d in dns if d not in SKIP]
         rel = os.path.relpath(dp, src)
         os.makedirs(os.path.join(dest, rel), exist_ok=True)
-        for fn in fns:
-            if fn in SKIP:
-                continue
-            s, d = os.path.join(dp, fn), os.path.join(dest, rel, fn)
-            if not os.path.exists(d) or file_hash(s) != file_hash(d):
-                tmp = d + ".agp-tmp"
-                shutil.copy2(s, tmp)
-                compat.replace(tmp, d)
+        pairs += [(os.path.join(dp, fn), os.path.join(dest, rel, fn)) for fn in fns if fn not in SKIP]
+    pairs.sort(key=lambda p: os.path.basename(p[1]) == "manifest.json")
+    for s, d in pairs:
+        if not os.path.exists(d) or file_hash(s) != file_hash(d):
+            tmp = d + ".agp-tmp"
+            shutil.copy2(s, tmp)
+            compat.replace(tmp, d)
     for dp, dns, fns in os.walk(dest, topdown=False):
         rel = os.path.relpath(dp, dest)
         for fn in fns:

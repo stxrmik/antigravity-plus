@@ -572,6 +572,14 @@ try:
                 }}
             if op == "eval":
                 return {"type": "result", "id": cmd["id"], "ok": False, "code": "not_allowed", "error": "Allow JavaScript is off"}
+            if op == "dialog":
+                return {"type": "result", "id": cmd["id"], "ok": True, "data": {
+                    "tabId": 812, "url": "https://example.com", "title": "Example", "accepted": bool(args.get("accept")),
+                    "dialog": {"type": "beforeunload", "message": "Changes may not be saved", "url": "https://example.com"}}}
+            if op == "hover" and args.get("ref") in ("busy", "dlg"):
+                busy = args["ref"] == "busy"
+                return {"type": "result", "id": cmd["id"], "ok": False, "code": "page_busy" if busy else "dialog",
+                        "error": "Tab 812 didn't answer" if busy else "Tab 812 shows a «Leave site?» dialog"}
             return {"type": "result", "id": cmd["id"], "ok": True, "data": {"tabId": 812, "echo": op, "args": args}}
         return _handle
 
@@ -706,6 +714,19 @@ try:
           and "Only on these sites" in str(naj_obj.get("hint", "")),
           (rc_naj, out_naj, err_naj))
 
+    # a dialog: the hub sends its time limit with each command; `act dialog` answers; dialog → 2, page_busy → 3
+    rc_dlg, out_dlg, err_dlg = run_cli("act", "--browser", "b2", "--timeout", "12", "dialog", "--accept")
+    dlg_cmd = next((c for c in reversed(ext_remote.received_cmds) if c.get("op") == "dialog"), {})
+    check("CLI act dialog --accept answers the dialog; the command carries the hub's limit as timeout_ms",
+          rc_dlg == 0 and "accepted beforeunload dialog: Changes may not be saved" in out_dlg
+          and dlg_cmd.get("args") == {"accept": True} and dlg_cmd.get("timeout_ms") == 12000,
+          (rc_dlg, out_dlg, err_dlg, dlg_cmd))
+    rc_dlb, _, err_dlb = run_cli("act", "--browser", "b2", "hover", "dlg")
+    rc_bsy, _, err_bsy = run_cli("act", "--browser", "b2", "hover", "busy")
+    check("CLI: a tab waiting on a dialog exits 2 (answer it), a page that doesn't answer exits 3 (like a timeout)",
+          rc_dlb == 2 and "Leave site?" in err_dlb and rc_bsy == 3 and "didn't answer" in err_bsy,
+          (rc_dlb, err_dlb, rc_bsy, err_bsy))
+
     rc_tree, out_tree, err_tree = run_cli("page", "--browser", "b2", "--tree")
     first_line = out_tree.splitlines()[0] if out_tree.splitlines() else ""
     check("CLI page --tree prints spec header line and tree body",
@@ -754,6 +775,28 @@ try:
           and disc.get("lan") is False and disc.get("port") == PORT
           and hub.api_token not in body_disc.decode("utf-8", errors="replace"),
           (st_disc, hdr_disc_low, disc))
+    check("GET /discover tells the extension folder's version (the extension reloads itself to a newer one)",
+          disc.get("extension_version") == B._extension_version(B.extension_dir()) and bool(disc.get("extension_version")),
+          disc)
+    _, _, body_st = http_req(PORT, "GET", "/api/status", headers=API_HDR)
+    st_ver = json.loads(body_st) if body_st else {}
+    check("GET /api/status tells the code version the hub runs (an installer restarts an older hub)",
+          st_ver.get("version") == B._plugin_version() and st_ver.get("extension_version") == disc.get("extension_version"),
+          st_ver)
+    order: list = []
+    real_copy = B.shutil.copy2
+    sync_src, sync_dst = os.path.join(SP, "ext-sync-src"), os.path.join(SP, "ext-sync-dst")
+    for rel in ("manifest.json", "a.js", "z.js", "icons/i.png"):
+        os.makedirs(os.path.dirname(os.path.join(sync_src, rel)), exist_ok=True)
+        with open(os.path.join(sync_src, rel), "w", encoding="utf-8") as f:
+            f.write(rel)
+    B.shutil.copy2 = lambda s, d, *a, **k: (order.append(os.path.relpath(d, sync_dst)), real_copy(s, d, *a, **k))[1]
+    try:
+        n_sync = B._sync_extension_dir(sync_src, sync_dst)
+    finally:
+        B.shutil.copy2 = real_copy
+    check("the extension folder's sync writes manifest.json last (its version is the reload signal)",
+          n_sync == 4 and order[-1] == "manifest.json" and len(order) == 4, order)
 
     st_opt, hdr_opt, _ = http_req(PORT, "OPTIONS", "/discover")
     hdr_opt_low = {k.lower(): v for k, v in hdr_opt.items()}
@@ -1494,8 +1537,8 @@ check("browser.py extension --json syncs permanent folder and reports path + ver
       (rc_ext, out_ext, err_ext))
 
 rc_ext_txt, out_ext_txt, err_ext_txt = run_cli("extension")
-check("browser.py extension prints permanent path, Load unpacked and Reload instruction",
-      rc_ext_txt == 0 and B.PERM_EXT_DIR in out_ext_txt and "Load unpacked" in out_ext_txt and "Reload" in out_ext_txt,
+check("browser.py extension prints the permanent path, Load unpacked once, and that it then updates itself",
+      rc_ext_txt == 0 and B.PERM_EXT_DIR in out_ext_txt and "Load unpacked" in out_ext_txt and "reloads itself when idle" in out_ext_txt,
       (rc_ext_txt, out_ext_txt, err_ext_txt))
 
 # Older permanent folder gets re-synced by `browser.py extension`

@@ -762,5 +762,49 @@ check("brief rules mention one final report message without follow-ups",
       "don't add follow-up lines after it" in brief_text, brief_text)
 check("brief rules mention headless CLI denial is final",
       "In Antigravity CLI (headless), nobody can approve" in brief_text, brief_text)
+check("brief rules: long commands go through run_command, never detached (nothing wakes the agent for those)",
+      "never detached (start, Start-Process, nohup, &)" in brief_text, brief_text)
+
+# ── A turn that ends waiting: woken once in the same conversation (--retries), else not reported as done ──
+def wait_run(name: str, marker: str, retries: str = "1"):
+    ws_w = make_git_repo(name)
+    before = len(read_log())
+    rc_w, out_w, _, _ = run_del(["run", "--via", "cli", "--model", "fast", "--retries", retries, "--cwd", ws_w, marker])
+    return rc_w, out_w, read_log()[before:], extract_id(out_w)
+
+
+rc_wd, out_wd, calls_wd, tid_wd = wait_run("repo_wait_detached", "SCENARIO_WAIT_DETACHED")
+wake_prompt = calls_wd[1]["prompt"] if len(calls_wd) > 1 else ""
+check("a turn that ends «Ожидаю завершения …» after Start-Process gets one wake-up turn in the same conversation",
+      len(calls_wd) == 2 and "--conversation" in calls_wd[1]["argv"]
+      and "nothing will wake you" in wake_prompt and "Start-Process build.bat -ArgumentList assets" in wake_prompt,
+      calls_wd)
+check("… and the task ends ✅ with the wake-up named in the report",
+      rc_wd == 0 and "✅" in out_wd and "Woken automatically after it ended its turn waiting (1×)" in out_wd
+      and "Ожидаю завершения build.bat assets" in out_wd, f"rc={rc_wd}\n{out_wd}")
+rec_wd = load_record(tid_wd) if tid_wd else {}
+check("the wake-up is a «wake» turn and shares the --retries budget",
+      [t.get("kind") for t in rec_wd.get("turns") or []] == ["brief", "wake"]
+      and [r.get("kind") for r in rec_wd.get("resumes") or []] == ["wake"], rec_wd.get("turns"))
+
+rc_oc, out_oc, calls_oc, _ = wait_run("repo_open_cmd", "SCENARIO_OPEN_CMD")
+check("an older agy's turn that ended with its command still running is woken, the command named",
+      rc_oc == 0 and len(calls_oc) == 2 and "`sleep 600; make assets`" in (calls_oc[1]["prompt"] if len(calls_oc) > 1 else ""),
+      f"rc={rc_oc}\n{out_oc}\n{calls_oc}")
+
+rc_ok, out_ok, calls_ok, _ = wait_run("repo_open_cmd_ok", "SCENARIO_OPEN_CMD_OK")
+check("a ✅ report wins over a step that looks unfinished: no wake-up",
+      rc_ok == 0 and len(calls_ok) == 1 and "Assets are built" in out_ok and "Woken" not in out_ok,
+      f"rc={rc_ok}\n{out_ok}")
+
+rc_bw, out_bw, calls_bw, _ = wait_run("repo_bg_woken", "SCENARIO_BG_WOKEN")
+check("agy 1.5.24 waits for the background command and wakes the agent itself: one turn, its later message is the report",
+      rc_bw == 0 and len(calls_bw) == 1 and "The background command completed" in out_bw and "Woken" not in out_bw,
+      f"rc={rc_bw}\n{out_bw}")
+
+rc_w0, out_w0, calls_w0, _ = wait_run("repo_wait_no_retries", "SCENARIO_WAIT_DETACHED", retries="0")
+check("with --retries 0 a turn that ended waiting isn't ✅: exit 2, what it waits for, and how to go on",
+      rc_w0 == 2 and len(calls_w0) == 1 and "ended its turn waiting" in out_w0 and "Start-Process build.bat" in out_w0
+      and "delegate.py send" in out_w0 and "✅ Antigravity CLI finished" not in out_w0, f"rc={rc_w0}\n{out_w0}")
 
 sys.exit(0 if ok else 1)

@@ -147,6 +147,9 @@ It prints the task id at once. Then follow it while you work on your own part:
   A background supervisor does it even when nothing waits for the task. The report quotes the error. When the task
   wasn't resumed (no resumes left, or a quota/permission/model error that a resume won't fix), go on yourself:
   `delegate.py send <id> "Go on from where you stopped."` — it keeps its context.
+- **A CLI turn that ends waiting** — a short last line like «Waiting for …» without ✅/⚠️/⛔ (for a process it started
+  detached, which nothing wakes it for), or a command an older agy left running — gets a wake-up turn from the same
+  `--retries`. With none left it ends ❌ «ended its turn waiting», not ✅: wake it with `delegate.py send <id> "…"`.
 - «Ended its turn; something it started still runs there» (`list` shows `background`): a build, server, render or
   subagent it started is still going, and it carries on by itself when that finishes. The report lists each such
   command with how long it has run, its last line of output, its log file and its processes (PIDs). Wait for the rest

@@ -254,7 +254,7 @@ Rules for this run:
    Its answers and messages arrive in this conversation as messages starting with "Claude Code"; follow them like this task. Ask only when a wrong guess would cost real rework — otherwise choose the most reasonable option and say so in your report. After asking, go on with what doesn't depend on the answer; if nothing is left, end your turn with one line saying what you wait for — the answer wakes you up. Don't poll, sleep or ask the same thing twice. Don't ask for approvals this way, and never send secrets.
 3. Keep going with tool calls until the task is done — a message without a tool call ends your run.
 4. After your last change, run the checks the task names (or the tests or build of the code you touched) and fix what fails. In pipes, use `set -o pipefail` (or check the first command's exit code) so `cmd | tail` never hides a failure.
-5. Stop any server or watcher you started before you finish. When you end your turn to wait for a long command running in the background, say in one line which command you wait for. In Antigravity CLI (headless), nobody can approve an action: treat a denial as final — report ⚠️/⛔ with what wasn't allowed right away instead of waiting or retrying.
+5. Stop any server or watcher you started before you finish. Start a long command with run_command itself — it goes to the background and you are woken when it ends — never detached (start, Start-Process, nohup, &): nothing wakes you for those. When you end your turn to wait for a long command running in the background, say in one line which command you wait for. In Antigravity CLI (headless), nobody can approve an action: treat a denial as final — report ⚠️/⛔ with what wasn't allowed right away instead of waiting or retrying.
 6. End with one message that sums the task up, for Claude Code and for the user reading along: plain words in the language the task below is written in, under 200 words, no file contents.
    - Its first line starts with ✅ (done), ⚠️ (partly done) or ⛔ (blocked) and says what you did and how it came out, with the numbers that matter.
    - Then, after an empty line, a short list, one item per line: each file you changed (`path` — what changed), each check you ran (`command` → its result, with the exact numbers), the choices you made, what is left, risks. Leave out what doesn't apply.
@@ -291,6 +291,12 @@ STATUS_LINE = re.compile(r"^\W*STATUS\W*:\W*([^\n]{1,80})", re.M)
 ANSWER = "Claude Code answers your question «{question}»:\n{message}"
 MESSAGE = "Claude Code says:\n{message}"
 RESUME = "\n\n(Go on with the task from where you stopped; same rules as before.)"
+# Sent when a CLI turn ended waiting (agy_cli.waiting_on()): nothing in the CLI wakes the agent for it
+WAKE = ("Your turn ended while you were waiting{what}, and nothing will wake you when that ends: the Antigravity CLI "
+        "wakes you only for a command run_command itself moved to the background. Check now whether it has finished — "
+        "its output, its log, the files it makes. If it still runs, wait for it with a command that blocks until it "
+        "ends (poll its log or process, with a time limit), then finish the task and send the final report. Same rules "
+        "as before.")
 WIRE = "to_claude_code"                 # the key of the JSON line `ask` and `tell` print for Claude Code's side
 TALK = re.compile(r"delegate\.py[\"']?\s+(ask|tell)\b")  # a command line of the agent talking to Claude Code
 TALK_KINDS = {"ask": "question", "tell": "note"}
@@ -4395,7 +4401,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                    "before the brief (repeatable)")
     p.add_argument("--series", metavar="NAME", help="the first piece of a series: later pieces go on in the same "
                                                     "conversation with `next NAME`")
-    p.add_argument("--retries", type=int, help="resumes after Antigravity stops it with an error (default: settings, 2)")
+    p.add_argument("--retries", type=int, help="resumes after Antigravity stops it with an error, and wake-ups of a CLI "
+                                                "turn that ended waiting (default: settings, 2)")
     p.add_argument("--max-parallel", type=int, help="queue it while this many tasks run (default: settings; 0: no limit)")
     p.add_argument("--dry-run", action="store_true", help="show the model, why, and the expected cost; start nothing")
     p.add_argument("--no-claude", action="store_true", help="skip Claude models in tiers (default: settings --no-claude)")

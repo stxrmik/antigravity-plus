@@ -64,6 +64,17 @@ DENIED_ACTIONS = "denied_actions"      # result: [{"action": "command", "display
 FINISHED_REASON, PRINT_TIMEOUT = "finished_reason", "print_timeout"  # result on a --print-timeout (live)
 EXIT_BAD_MODEL, EXIT_PRINT_TIMEOUT = 1, 3  # exit codes seen live; 0 also when a hook denied a tool
 DENIED_ERROR = re.compile(r"(?i)denied by pre-tool hook|denied permission|permission check failed|not allowed")
+STATE_ACTIVE = "ACTIVE"                # a tool step that started (a command gone to the background stays so)
+# A turn that ended waiting. agy -p (seen live, 1.5.24) waits for the agent's background commands — «root agent idle;
+# waiting up to 5m0s for 1 background task(s)» on stderr — and wakes it with their result. Nothing wakes it for a process
+# it started detached itself (start, Start-Process, nohup, &), and an older agy (1.5.19, Windows) ended the turn with its
+# command still RUNNING: the task looked done with «Waiting for …» as its report. Such a turn gets a wake-up turn.
+WAITING_WORDS = re.compile(
+    r"(?i)^\W*(?:(?:i\s*(?:'m|am|will|'ll)\s+)?(?:now\s+)?wait(?:ing)?\b|(?:теперь\s+|сейчас\s+)?(?:жду|ожидаю|дожидаюсь|подожду)\b)"
+    r"|\bwaiting\s+(?:for|until)\b|\bwait\s+(?:for|until)\s+(?:it|the|this|that)\b|ожида\w*\s+(?:завершени|окончани|конца)")
+DETACHED = re.compile(r"(?i)\bstart-process\b|(?:^|[;&|]\s*)(?:cmd(?:\.exe)?\s+/c\s+)?start\b(?!-)|\bnohup\b|\bsetsid\b|"
+                      r"\bdisown\b|[^&]&\s*$")
+WAITING_MAX = 400  # characters: a longer last message is a report, not a line it waits with
 EXIT_CODE = re.compile(r"(?i)exit(?:ed with)? code[:= ]+(-?\d+)")
 # A tool call that needed an approval a headless run can't get is soft-denied: the run goes on and exits 0; the step
 # ends in ERROR with the reason, and the result lists `denied_actions`. The docs also promise a stderr notice.
@@ -635,6 +646,15 @@ def take_event(s: dict, ev: dict, base: int) -> None:
     info = body.get("tool_info") if isinstance(body.get("tool_info"), dict) else {}
     tool = d.compat.tool(str(body.get("tool_name") or info.get("name") or "")) if hasattr(d.compat, "tool") \
         else str(body.get("tool_name") or info.get("name") or "")
+    if body.get("step_type") == STEP_TOOL and tool == TOOL_RUN:  # commands that started and haven't ended yet
+        still = s.setdefault("open", {})
+        if body.get("state") == STATE_ACTIVE:
+            pa = info.get("parameters") if isinstance(info.get("parameters"), dict) else {}
+            cmd_line = re.sub(r"\s+", " ", first_of(pa, PARAM_COMMAND)).strip()
+            if cmd_line and not d.TALK.search(cmd_line):
+                still[str(step)] = cmd_line[:200]
+        elif body.get("state") in (STATE_DONE, STATE_ERROR):
+            still.pop(str(step), None)
     if body.get("step_type") != STEP_TOOL or body.get("state") not in (STATE_DONE, STATE_ERROR):
         return
     params = info.get("parameters") if isinstance(info.get("parameters"), dict) else {}
@@ -793,6 +813,7 @@ def ended(task: dict) -> Tuple[str, dict]:
         info.update(failed=f"stopped at its time limit ({d.span(float(task.get('timeout') or 0))}, --timeout)")
         return "done", info
     if status == STATUS_OK:
+        info.update(waiting_on(task, n, s))
         return "done", info
     if status == STATUS_WAITING:
         info.update(failed="ended waiting for input the headless CLI can't give",
@@ -805,6 +826,62 @@ def ended(task: dict) -> Tuple[str, dict]:
     info.update(failed=f"ended without a result (exit code {code if code is not None else '?'})",
                 error=stderr_tail(task, n, 400) or ("the runner itself was stopped" if not ex else ""))
     return "done", info
+
+
+def waiting_on(task: dict, n: int, s: dict) -> Dict[str, str]:
+    """A successful turn n that ended waiting rather than done: {"waiting": what it waits for, "cmd": the command}
+    — a command whose step never ended (an older agy ended the turn with it still running), or a short last message
+    without ✅/⚠️/⛔ that says it waits (for a process it started detached: nothing in the CLI wakes it). {} else."""
+    still = [c for c in (s.get("open") or {}).values() if c]
+    detached = next((c["line"] for c in reversed(s.get("commands") or []) if DETACHED.search(c.get("line") or "")), "")
+    msgs = turn_msgs(task, n)
+    if msgs and d.report_head(d.assemble_report(msgs))[0]:
+        return {}  # it reported ✅/⚠️/⛔: done, whatever a step looks like
+    if still:
+        return {"waiting": f"`{still[-1][:160]}`, still running when its turn ended", "cmd": still[-1],
+                "plain": f"its command `{still[-1][:160]}` was still running when the turn ended"}
+    if not msgs:
+        return {}
+    last = msgs[-1][0].strip()
+    if len(last) > WAITING_MAX or not WAITING_WORDS.search(last):
+        return {}
+    said = re.sub(r"\s+", " ", last.splitlines()[0]).strip()
+    started = f" after starting `{detached[:120]}` detached" if detached else ""
+    return {"waiting": f"«{said[:160]}»{started}", "cmd": detached, "plain": f"it said «{said[:160]}»{started}"}
+
+
+def wake(task: dict, info: dict) -> bool:
+    """A turn that ended waiting (waiting_on()) with automatic continuations left (--retries, shared with resumes
+    after errors): a wake-up turn in the same conversation that tells it to check and finish — once per turn, by
+    whoever sees it first (the claim in the record). False when none is left: the turn then counts as unfinished."""
+    if not info.get("waiting") or not task.get("retries_max") or not task.get("cid"):
+        return False
+    n = turn_of(task)
+    entry = {"at": time.time(), "count": (n + 1) * BASE, "step": n * BASE, "kind": "wake",
+             "error": str(info["waiting"])[:300]}
+    taken = [False]
+
+    def claim(rec: dict) -> bool:
+        if any(int(r.get("count", -1)) == entry["count"] for r in rec.get("resumes") or []):
+            taken[0] = True
+            return False
+        if rec.get("state") == "canceled" or len(d.turn_resumes(rec)) >= int(rec.get("retries_max") or 0):
+            return False
+        entry["n"] = len(d.turn_resumes(rec)) + 1
+        rec.update(resumes=(rec.get("resumes") or []) + [entry])
+        return True
+
+    if not d.transact(task, claim):
+        return taken[0]
+    keep_turn = int(task.get("turn") or 0)
+    cmd = str(info.get("cmd") or "")
+    what = f" for `{cmd[:200]}`" if cmd else f" ({str(info['waiting'])[:200]})"
+    try:
+        begin_turn(task, d.MESSAGE.format(message=d.WAKE.format(what=what)), kind="wake")
+    except d.Failure:
+        return False
+    d.update(task, turn=keep_turn)  # the wake-up continues the turn: the report covers it whole
+    return True
 
 
 def state_now(task: dict) -> Tuple[str, dict]:
@@ -824,6 +901,11 @@ def state_now(task: dict) -> Tuple[str, dict]:
         return "running", {}
     if state == "done" and resume(task, info):
         return "running", {}
+    if state == "done" and info.get("waiting") and not info.get("failed"):
+        if wake(task, info):
+            return "running", {}
+        info = dict(info, failed="ended its turn waiting",
+                    error=f"{info.get('plain') or info['waiting']} — nothing in the Antigravity CLI wakes it when that ends")
     return state, info
 
 
@@ -1096,10 +1178,14 @@ def render(task: dict, state: str, info: dict, full: bool = False,
     if total_turns:
         lines.append(f"Turn {shown_turn} of {total_turns}"
                      + (f" (other turns: delegate.py result {short} --turn N)" if total_turns > 1 else ""))
-    resumed = d.turn_resumes(task)
+    resumed = [r for r in d.turn_resumes(task) if r.get("kind") != "wake"]
+    woken = [r for r in d.turn_resumes(task) if r.get("kind") == "wake"]
     if resumed:
         lines.append(f"Resumed automatically after {len(resumed)} error{'s' if len(resumed) > 1 else ''}: "
                      + "; ".join(f"«{str(r.get('error') or '?')[:120]}»" for r in resumed))
+    if woken:
+        lines.append(f"Woken automatically after it ended its turn waiting ({len(woken)}×): "
+                     + "; ".join(str(r.get("error") or "?")[:160] for r in woken))
     if task.get("outbox"):
         lines.append(f"{len(task['outbox'])} message(s) from you wait for its turn to end — they go out as the next turn.")
     mine, other, outside, note = split_changes(task) if state != "running" else ([], [], [], "")
@@ -1166,6 +1252,9 @@ def render(task: dict, state: str, info: dict, full: bool = False,
     if failed and failed != "canceled":
         nxt = (f"Next: go on in the same conversation → delegate.py send {short} \"Go on from where you stopped.\", "
                f"or look at what it did → delegate.py diff {short}.")
+    if failed and info.get("waiting"):
+        nxt = (f"Next: wake it → delegate.py send {short} \"Check whether it has finished; if not, wait for it, then "
+               f"finish the task.\", or check yourself → delegate.py diff {short}.")
     if blocked and state == "done":
         nxt += (" What it wasn't allowed: allow it in ~/.gemini/antigravity-cli/settings.json `permissions.allow` "
                 "(the user's call), do it yourself, or use Antigravity Desktop, where the user can approve.")

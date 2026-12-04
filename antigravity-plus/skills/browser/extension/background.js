@@ -15,6 +15,7 @@ import {
   normalizeSiteList,
 } from "./js_policy.js";
 import { parseKeyCombo } from "./keys.js";
+import { SELF_UPDATE_KEY, SETTLE_MS, selfUpdatePlan } from "./self_update.js";
 import { mountOrUpdateOverlay, unmountOverlay } from "./overlay.js";
 import {
   armClickProbe,
@@ -90,7 +91,11 @@ let state = {
 };
 
 let activeOps = 0;
+let queuedOps = 0;  // agent commands waiting in cmdQueue behind the running one
 let cmdQueue = Promise.resolve();
+let selfUpdateWhy = "";  // why a newer folder isn't loaded yet: "busy" | "open" | "settle" | "tried" | ""
+let updateSeen = { version: "", at: 0 };
+let selfUpdateTimer = null;
 let panelOpQueue = Promise.resolve();
 let initPromise = null;
 
@@ -281,10 +286,15 @@ const hubManager = createHubManager({
     name: state.name,
   }),
   onCommand: (_hubId, msg, sendReply) => {
+    msg.receivedAt = Date.now();  // the hub's time limit runs from here, queue wait included
     if (msg.op === "tabs") {
       runCommand(msg, sendReply).catch(() => {});
     } else {
-      cmdQueue = cmdQueue.then(() => runCommand(msg, sendReply)).catch(() => {});
+      queuedOps += 1;
+      cmdQueue = cmdQueue.then(() => runCommand(msg, sendReply)).catch(() => {}).finally(() => {
+        queuedOps = Math.max(0, queuedOps - 1);
+        if (queuedOps === 0) scheduleSelfUpdateCheck(1000);
+      });
     }
   },
   onChatMessage: (hubId, msg) => {
@@ -293,6 +303,7 @@ const hubManager = createHubManager({
   onChange: () => {
     updateBadge();
     broadcastState();
+    scheduleSelfUpdateCheck(1000);
   },
 });
 
@@ -312,6 +323,7 @@ const chatManager = createChatManager({
     chrome.runtime.sendMessage({ type: "chatUpdate", ...payload }).catch(() => {
       // Side panel is not open.
     });
+    if (selfUpdateWhy === "busy") scheduleSelfUpdateCheck(2000);  // a newer version waited for this turn
   },
   onNotify: ({ event, title, text }) => {
     if (!state.notifications) return;
@@ -490,6 +502,7 @@ function publicState() {
     updateAvailable: update.version,
     updateSource: update.source,
     updateDownloadUrl: update.downloadUrl,
+    selfUpdate: update.version ? selfUpdateWhy : "",
     name: state.name,
     allowed: state.allowed,
     tabAccess: state.tabAccess,
@@ -850,6 +863,7 @@ function prepareTabComplete(tabId, { expectNavigation = false, prevUrl = "", tim
       settled = true;
       clearTimeout(timer);
       if (settleTimer) clearTimeout(settleTimer);
+      offDialog();
       chrome.tabs.onUpdated.removeListener(onUpdated);
       chrome.tabs.onRemoved.removeListener(onRemoved);
       resolve(status);
@@ -881,6 +895,9 @@ function prepareTabComplete(tabId, { expectNavigation = false, prevUrl = "", tim
     };
 
     const timer = setTimeout(() => finish("timeout"), timeoutMs);
+    const offDialog = cdp.onDialog((id) => {
+      if (id === tabId) finish("dialog");
+    });
     chrome.tabs.onUpdated.addListener(onUpdated);
     chrome.tabs.onRemoved.addListener(onRemoved);
 
@@ -897,12 +914,27 @@ function prepareTabComplete(tabId, { expectNavigation = false, prevUrl = "", tim
   });
 }
 
-async function execInTopFrame(tabId, func, args = []) {
-  const results = await chrome.scripting.executeScript({
-    target: { tabId, allFrames: false },
-    func,
-    args,
-  });
+async function execInTopFrame(tabId, func, args = [], { timeoutMs = 0 } = {}) {
+  const open = cdp.getOpenDialog(tabId);
+  if (open) throw cdp.dialogError(tabId, open);
+  const ms = Number(timeoutMs) > 0 ? Number(timeoutMs) : cdp.limits.scriptMs;
+  let results;
+  try {
+    results = await cdp.withTimeout(
+      chrome.scripting.executeScript({ target: { tabId, allFrames: false }, func, args }),
+      ms,
+      "page script timed out",
+    );
+  } catch (err) {
+    if (String(err && err.message) !== "page script timed out") throw err;
+    const d = cdp.getOpenDialog(tabId);
+    throw d ? cdp.dialogError(tabId, d) : new OpError(
+      "page_busy",
+      `Tab ${tabId} didn't run a page script in ${cdp.formatMs(ms)}: a dialog, a long script or a frozen ` +
+        "tab. Look at it (browser_page shot), answer a dialog with browser_act dialog, or open the page in a new tab " +
+        "(new: true).",
+    );
+  }
   if (!results || results.length === 0) {
     throw new OpError("failed", `Could not run page script on tab ${tabId}.`);
   }
@@ -923,7 +955,7 @@ async function resolveCoordinates(tabId, args) {
   throw new OpError("failed", "Either ref or x,y coordinates must be provided.");
 }
 
-async function dispatchOp(op, args, onTabActive = null) {
+async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
   if (!state.allowed) {
     throw new OpError(
       "not_allowed",
@@ -972,8 +1004,11 @@ async function dispatchOp(op, args, onTabActive = null) {
       let tab = null;
       let prevUrl = "about:blank";
 
+      let skipped = null;
       if (hasExplicitTab) {
         tab = await ensureTabAllowed(Number(args.tabId));
+        const open = cdp.getOpenDialog(tab.id);
+        if (open) throw cdp.dialogError(tab.id, open, `before going to ${targetUrl}`);
         prevUrl = tab.url || "";
         await cdp.ensureAttached(tab.id);
       } else if (!args.newTab && state.lastAgentTabId != null) {
@@ -981,7 +1016,9 @@ async function dispatchOp(op, args, onTabActive = null) {
           const candidate = await chrome.tabs.get(state.lastAgentTabId);
           const groupIds = await getAgentGroupIds();
           const candUrl = (candidate && (candidate.url || candidate.pendingUrl)) || "";
-          if (candidate && groupIds.has(candidate.groupId) && !isRestrictedUrl(candUrl) && !pausedTabs.has(candidate.id)) {
+          if (candidate && cdp.getOpenDialog(candidate.id)) {
+            skipped = candidate.id;  // it waits on a dialog: the page goes to a new tab, the dialog stays for the user
+          } else if (candidate && groupIds.has(candidate.groupId) && !isRestrictedUrl(candUrl) && !pausedTabs.has(candidate.id)) {
             await cdp.ensureAttached(candidate.id);
             tab = candidate;
             prevUrl = candUrl;
@@ -1039,6 +1076,10 @@ async function dispatchOp(op, args, onTabActive = null) {
       if (loadStatus === "closed") {
         throw new OpError("no_tab", `Tab ${tab.id} was closed while loading ${targetUrl}.`);
       }
+      if (loadStatus === "dialog") {
+        throw cdp.dialogError(tab.id, cdp.getOpenDialog(tab.id) || { type: "beforeunload", message: "" },
+          `while opening ${targetUrl}`);
+      }
       let finalTab;
       try {
         finalTab = await chrome.tabs.get(tab.id);
@@ -1052,6 +1093,9 @@ async function dispatchOp(op, args, onTabActive = null) {
           url: finalTab.url || targetUrl,
           title: finalTab.title || "",
           status: loadStatus,
+          ...(skipped != null
+            ? { note: `tab ${skipped} shows a dialog (browser_act dialog with tab ${skipped} answers it), so this opened in a new tab` }
+            : {}),
         },
         tabId: finalTab.id,
         url: finalTab.url || targetUrl,
@@ -1098,6 +1142,9 @@ async function dispatchOp(op, args, onTabActive = null) {
     case "forward":
     case "reload": {
       const tab = await resolveTargetTab(args.tabId);
+      const open = cdp.getOpenDialog(tab.id);
+      if (open) throw cdp.dialogError(tab.id, open);
+      await cdp.ensureAttached(tab.id).catch(() => {});  // its dialog events say why a navigation stalls
       const waitNav = prepareTabComplete(tab.id, {
         expectNavigation: true,
         prevUrl: tab.url || "",
@@ -1109,6 +1156,9 @@ async function dispatchOp(op, args, onTabActive = null) {
       const loadStatus = await waitNav;
       if (loadStatus === "closed") {
         throw new OpError("no_tab", `Tab ${tab.id} was closed during ${op}.`);
+      }
+      if (loadStatus === "dialog") {
+        throw cdp.dialogError(tab.id, cdp.getOpenDialog(tab.id) || { type: "beforeunload", message: "" }, op);
       }
       let updated;
       try {
@@ -1445,7 +1495,9 @@ async function dispatchOp(op, args, onTabActive = null) {
           }
           await ensureTabAllowed(tab.id);
           try {
-            const res = await execInTopFrame(tab.id, checkTextPresence, [needle]);
+            const res = await execInTopFrame(tab.id, checkTextPresence, [needle], {
+              timeoutMs: Math.max(500, deadline - Date.now()),
+            });
             if (Boolean(res && res.present) === wantPresent) {
               const cur = await chrome.tabs.get(tab.id).catch(() => tab);
               return {
@@ -1455,7 +1507,8 @@ async function dispatchOp(op, args, onTabActive = null) {
                 title: cur.title || "",
               };
             }
-          } catch (_err) {
+          } catch (err) {
+            if (err && err.code === "dialog") throw err;
             // Page may be navigating; keep polling until deadline.
           }
           await new Promise((r) => setTimeout(r, 200));
@@ -1509,7 +1562,9 @@ async function dispatchOp(op, args, onTabActive = null) {
       if (!jsCheck.allowed) {
         throw new OpError("not_allowed", jsCheck.error);
       }
-      const data = await cdp.evaluateJs(tab.id, args.expression);
+      const data = await cdp.evaluateJs(tab.id, args.expression, {
+        timeoutMs: budgetMs > 2000 ? budgetMs - 1000 : 0,
+      });
       return {
         data: { tabId: tab.id, url: tab.url || "", title: tab.title || "", ...data },
         tabId: tab.id,
@@ -1518,9 +1573,72 @@ async function dispatchOp(op, args, onTabActive = null) {
       };
     }
 
+    case "dialog": {
+      const tab = await resolveTargetTab(args.tabId);
+      markActive(tab);
+      const accept = Boolean(args.accept);
+      const answered = await cdp.handleDialog(tab.id, { accept, text: args.text });
+      const cur = await chrome.tabs.get(tab.id).catch(() => tab);
+      return {
+        data: { tabId: cur.id, url: cur.url || "", title: cur.title || "", dialog: answered, accepted: accept },
+        tabId: cur.id,
+        url: cur.url || "",
+        title: cur.title || "",
+      };
+    }
+
     default:
       throw new OpError("failed", `Unknown operation "${op}".`);
   }
+}
+
+const OP_DEADLINE = Symbol("op deadline");
+const DIAGNOSE_MS = 1500;  // a look at a stuck op's tab
+const REPLY_SLACK_MS = 1000;  // the reply's way back to the hub
+
+// How long an op may run: the hub's limit (timeout_ms, from when the command arrived) minus the time to look at the
+// tab and to reply. null: an older hub that sends no limit — the op runs as long as it takes.
+function opBudgetMs(msg) {
+  const limit = Number(msg.timeout_ms);
+  if (!(limit > 0)) return null;
+  const waited = msg.receivedAt ? Date.now() - msg.receivedAt : 0;
+  return limit - waited - DIAGNOSE_MS - REPLY_SLACK_MS;
+}
+
+// Why an op ran out of time: a dialog in one of its tabs, a tab that doesn't answer, or just slow.
+async function stuckOpError(op, args, markedTabs) {
+  const ids = [];
+  for (const id of [args.tabId, ...markedTabs, state.lastAgentTabId]) {
+    const n = id != null && id !== "" ? Number(id) : NaN;
+    if (Number.isFinite(n) && !ids.includes(n)) ids.push(n);
+  }
+  for (const id of ids) {
+    const d = cdp.getOpenDialog(id);
+    if (d) return cdp.dialogError(id, d, `${op} is stuck behind it`);
+  }
+  const id = ids[0];
+  let answers = false;
+  if (id != null) {
+    try {
+      await cdp.withTimeout(
+        chrome.scripting.executeScript({ target: { tabId: id, allFrames: false }, func: () => 1 }),
+        DIAGNOSE_MS,
+        "probe timed out",
+      );
+      answers = true;
+    } catch (err) {
+      if (String(err && err.message) === "probe timed out") {
+        const d = cdp.getOpenDialog(id);
+        return d ? cdp.dialogError(id, d, `${op} is stuck behind it`) : new OpError(
+          "page_busy",
+          `${op} didn't finish: tab ${id} doesn't answer — a dialog («Leave site?», alert), a long script or a frozen ` +
+            "tab. Look at it (browser_page shot), answer a dialog with browser_act dialog, or open the page in a new " +
+            "tab (new: true).",
+        );
+      }
+    }
+  }
+  return new OpError("timeout", `${op} didn't finish in time${answers ? ` (tab ${id} answers)` : ""}; try again with a longer timeout.`);
 }
 
 async function runCommand(msg, sendReply) {
@@ -1533,8 +1651,9 @@ async function runCommand(msg, sendReply) {
   let tabId = args.tabId != null ? Number(args.tabId) : null;
   let url = "";
   const markedTabs = new Set();
+  let finished = false;  // an op past its deadline may still run on: it no longer marks tabs as busy
   const onTabActive = (id) => {
-    if (op === "tabs" || op === "close" || id == null) return;
+    if (finished || op === "tabs" || op === "close" || id == null) return;
     const numId = Number(id);
     markPanelTabUsed(numId);
     if (!markedTabs.has(numId)) {
@@ -1543,8 +1662,23 @@ async function runCommand(msg, sendReply) {
     }
   };
 
+  const budgetMs = opBudgetMs(msg);
+  let deadlineTimer = null;
   try {
-    const res = await dispatchOp(op, args, onTabActive);
+    if (budgetMs !== null && budgetMs <= 0) {
+      throw new OpError("timeout", `${op} waited too long behind the browser's previous command; the hub has given up on it.`);
+    }
+    const work = dispatchOp(op, args, onTabActive, budgetMs || 0);
+    work.catch(() => {});  // after its deadline nobody awaits it
+    const res = budgetMs === null ? await work : await Promise.race([
+      work,
+      new Promise((resolve) => {
+        deadlineTimer = setTimeout(() => resolve(OP_DEADLINE), budgetMs);
+      }),
+    ]);
+    if (res === OP_DEADLINE) {
+      throw await stuckOpError(op, args, markedTabs);
+    }
     tabId = res.tabId;
     url = res.url;
     if (op !== "close" && tabId != null) {
@@ -1554,11 +1688,13 @@ async function runCommand(msg, sendReply) {
     sendReply({ type: "result", id, ok: true, data: res.data });
     await recordAction(op, tabId, url, true);
   } catch (err) {
-    const code = err instanceof OpError ? err.code : "failed";
+    const code = err instanceof OpError || err instanceof cdp.CdpError ? err.code : "failed";
     const message = String(err && err.message ? err.message : err);
     sendReply({ type: "result", id, ok: false, error: message, code });
     await recordAction(op, tabId, url, false, message);
   } finally {
+    finished = true;
+    if (deadlineTimer) clearTimeout(deadlineTimer);
     for (const id of markedTabs) {
       markTabOpEnd(id);
     }
@@ -1760,6 +1896,7 @@ if (chrome.runtime && chrome.runtime.onConnect) {
       if (!hasOpenPanel(winId)) {
         enqueuePanelOp(() => handlePanelClosed(winId));
       }
+      scheduleSelfUpdateCheck(1500);  // a newer version waited for the panel to close
     });
   });
 }
@@ -2188,13 +2325,88 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (!hubManager.hasLocalHub()) {
     await hubManager.discoverLocalHubs();
   }
+  await hubManager.refreshLocalVersions().catch(() => false);
+  await checkSelfUpdate().catch(() => {});
 });
 
-chrome.runtime.onInstalled.addListener(() => {
+// ── Self-update (self_update.js): load the newer copy of this folder that the plugin's installer put there ──
+
+function scheduleSelfUpdateCheck(delayMs) {
+  if (selfUpdateTimer) clearTimeout(selfUpdateTimer);
+  selfUpdateTimer = setTimeout(() => {
+    selfUpdateTimer = null;
+    checkSelfUpdate().catch(() => {});
+  }, delayMs);
+}
+
+async function openViewCount() {
+  try {
+    const views = await chrome.runtime.getContexts({ contextTypes: ["SIDE_PANEL", "TAB", "POPUP"] });
+    return views.length;
+  } catch (_err) {
+    return openPanels.size;
+  }
+}
+
+async function checkSelfUpdate() {
+  const currentVersion = chrome.runtime.getManifest().version || "";
+  const update = selectHubUpdate(hubManager.publicHubs(), currentVersion);
+  if (update.version !== updateSeen.version) {
+    updateSeen = { version: update.version, at: update.version ? Date.now() : 0 };
+  }
+  let installType = "";
+  try {
+    installType = (await chrome.management.getSelf()).installType || "";
+  } catch (_err) {
+    installType = "";
+  }
+  const stored = await chrome.storage.local.get(SELF_UPDATE_KEY);
+  const plan = selfUpdatePlan({
+    update,
+    currentVersion,
+    installType,
+    busy: activeOps > 0 || queuedOps > 0 || chatManager.isBusy(),
+    openViews: update.version ? await openViewCount() : 0,
+    tried: stored[SELF_UPDATE_KEY] || null,
+    seenAt: updateSeen.at,
+  });
+  const why = plan.action === "wait" || plan.why === "tried" ? plan.why : "";
+  if (why !== selfUpdateWhy) {
+    selfUpdateWhy = why;
+    broadcastState();
+  }
+  if (plan.action === "reload") {
+    await chrome.storage.local.set({ [SELF_UPDATE_KEY]: { from: currentVersion, to: update.version, at: Date.now() } });
+    chrome.runtime.reload();
+  } else if (plan.action === "wait" && plan.why === "settle") {
+    scheduleSelfUpdateCheck(SETTLE_MS + 500);
+  }
+}
+
+chrome.runtime.onInstalled.addListener((details) => {
   chrome.alarms.create(ALARM_RECONNECT, { periodInMinutes: 0.5 });
   setupSidePanelAndMenus();
-  init().catch(() => {});
+  init().then(() => announceUpdate(details)).catch(() => {});
 });
+
+// After a reload into a newer version (by itself or by Reload): one notification, when notifications are on.
+async function announceUpdate(details) {
+  if (!details || details.reason !== "update") return;
+  const now = chrome.runtime.getManifest().version || "";
+  const before = String(details.previousVersion || "");
+  if (!before || before === now) return;
+  const stored = await chrome.storage.local.get(SELF_UPDATE_KEY);
+  if (stored[SELF_UPDATE_KEY] && stored[SELF_UPDATE_KEY].to === now) {
+    await chrome.storage.local.remove(SELF_UPDATE_KEY);
+  }
+  if (!state.notifications || !chrome.notifications || typeof chrome.notifications.create !== "function") return;
+  chrome.notifications.create({
+    type: "basic",
+    iconUrl: chrome.runtime.getURL("icons/icon128.png"),
+    title: chrome.i18n.getMessage("notifUpdatedTitle") || "Antigravity Plus updated",
+    message: chrome.i18n.getMessage("notifUpdatedText", [before, now]) || `${before} → ${now}`,
+  });
+}
 
 chrome.runtime.onStartup.addListener(() => {
   chrome.alarms.create(ALARM_RECONNECT, { periodInMinutes: 0.5 });
