@@ -359,14 +359,89 @@ def daemon_dir() -> str:
     return os.path.join(os.path.expanduser("~"), ".gemini", "antigravity", "daemon")
 
 
+class LazyPattern:
+    """re.compile(pattern, flags) on first use — for the regexes a module defines at the top. Hooks start as a new
+    process before every model and tool call, and compiling every module's regexes on import (several hundred) took a
+    good part of that, though one call uses a few. `.pattern` is there without compiling (other regexes are built from
+    it); everything else (search, match, sub, finditer, groups…) compiles once and is then a plain attribute."""
+
+    def __init__(self, pattern, flags: int = 0) -> None:
+        self.pattern = pattern
+        self._flags = flags
+        self._rx = None
+
+    def compiled(self):
+        if self._rx is None:
+            self._rx = re.compile(self.pattern, self._flags)
+        return self._rx
+
+    def __getattr__(self, name: str):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        value = getattr(self.compiled(), name)
+        if callable(value):
+            self.__dict__[name] = value  # next time found without __getattr__
+        return value
+
+    def __repr__(self) -> str:
+        return f"lazy_re({self.pattern!r})"
+
+
+def lazy_re(pattern, flags: int = 0) -> LazyPattern:
+    return LazyPattern(pattern, flags)
+
+
+class LazyModule:
+    """A module imported on its first use: `name.attr` imports it, and the object is false when the module can't be
+    imported (so `x.f() if x else None` keeps working for optional modules). Hooks run as a new process before every
+    model or tool call, and importing what a given call doesn't need — regexes compiled at import, ast, … — was most
+    of their time."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self._mod: object = False  # False: not tried yet; None: can't be imported
+
+    def _load(self):
+        if self._mod is False:
+            try:
+                import importlib
+                self._mod = importlib.import_module(self._name)
+            except Exception:
+                self._mod = None
+        return self._mod
+
+    def __getattr__(self, attr: str):
+        if attr.startswith("__"):
+            raise AttributeError(attr)
+        mod = self._load()
+        if mod is None:
+            raise AttributeError(f"{self._name} can't be imported ({attr})")
+        return getattr(mod, attr)
+
+    def __bool__(self) -> bool:
+        return self._load() is not None
+
+
+_LS_OPENER = None
+
+
+def ls_opener():
+    """A urllib opener for the language server: no proxy (it is local; a dead HTTP_PROXY must not catch it, and the
+    proxy lookup is slow), built on first use — urllib.request brings http.client, email and ssl (~40–60 ms), and
+    hooks import modules that only now and then talk to the server."""
+    global _LS_OPENER
+    if _LS_OPENER is None:
+        import urllib.request
+        _LS_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return _LS_OPENER
+
+
 def ls_healthy(addr: str, timeout: float = 1.5) -> bool:
     """True when http://<addr>/healthz answers {"status": "ok"}, as Antigravity's language server does."""
-    import urllib.request
     base = addr.strip().rstrip("/")
     base = base if re.match(r"^https?://", base) else "http://" + base
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # local: no proxy, no slow proxy lookup
     try:
-        with opener.open(base + "/healthz", timeout=timeout) as r:
+        with ls_opener().open(base + "/healthz", timeout=timeout) as r:
             data = json.loads(r.read().decode("utf-8", errors="replace") or "{}")
         return isinstance(data, dict) and data.get("status") == "ok"
     except Exception:

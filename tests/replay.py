@@ -172,10 +172,11 @@ def load_hooks_config(plugin_dir: str) -> dict:
 
     def script_of(entry: dict) -> Optional[str]:
         cmd = str(entry.get("command") or "")
-        m = re.search(r"(hooks/[\w.-]+\.py)", cmd)
-        if not m:
+        launched = re.search(r"hooks/run\.py\s+(\w+)", cmd)  # hooks/run.py <name>: the hook is hooks/<name>.py
+        m = None if launched else re.search(r"(hooks/[\w.-]+\.py)", cmd)
+        if not launched and not m:
             return None
-        p = os.path.join(plugin_dir, m.group(1))
+        p = os.path.join(plugin_dir, f"hooks/{launched.group(1)}.py" if launched else m.group(1))
         return p if os.path.isfile(p) else None
 
     guard_tools: List[str] = []

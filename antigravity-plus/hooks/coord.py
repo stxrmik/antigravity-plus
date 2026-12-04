@@ -26,8 +26,6 @@ Stdlib only, Python 3.8+.
 """
 from __future__ import annotations
 
-import argparse
-import difflib
 import hashlib
 import json
 import os
@@ -429,6 +427,7 @@ def _stale_diff(snap_text: Optional[str], disk_text: Optional[str], target: Opti
     if disk_text is None:
         return "", "none"
     if snap_text is not None:
+        import difflib  # only for a stale write — not on every call (the guard imports this module)
         diff_lines = list(difflib.unified_diff(snap_text.splitlines(), disk_text.splitlines(),
                                                fromfile="seen", tofile="disk", lineterm="", n=2))
         if not diff_lines:
@@ -463,6 +462,7 @@ def _lost_changes(snap_text: str, disk_text: str, content: str) -> List[str]:
     keep = {ln.rstrip() for ln in content.splitlines()}
     on_disk = {ln.rstrip() for ln in new}
     lost: List[str] = []
+    import difflib
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
         if tag in ("replace", "insert"):
             lost += [ln for ln in new[j1:j2] if ln.strip() and ln.rstrip() not in keep]
@@ -736,6 +736,7 @@ def mine(ws: str, cid: str) -> List[str]:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    import argparse
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sp = sub.add_parser("status")

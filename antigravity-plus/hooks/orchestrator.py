@@ -24,6 +24,8 @@ import re
 import sys
 from typing import Dict, List, Optional, Tuple
 
+import compat  # noqa: E402  (lazy_re)
+
 import conversation as conv
 import coord
 
@@ -36,11 +38,11 @@ except Exception:
 
 TAIL_BYTES = 65_536
 MAX_SCAN_BYTES = 16 * 1024 * 1024
-USER_INPUT_RE = re.compile(rb'"type"\s*:\s*"USER_INPUT"')
+USER_INPUT_RE = compat.lazy_re(rb'"type"\s*:\s*"USER_INPUT"')
 
 # ── the steps a ban covers: commands, not words («nothing to push», «the last git commit message» are no steps) ──
 _GIT_OPTS = r"(?:\s+(?:-[cC]\s+\S+|--?[\w-]+(?:=\S+)?))*"
-PLAN_PUSH = re.compile(
+PLAN_PUSH = compat.lazy_re(
     rf"\bgit{_GIT_OPTS}\s+push\b|\bgh\s+(?:pr\s+(?:create|merge)|release\s+create)\b|\b(?:docker|podman)\s+push\b"
     r"|\b(?:npm|pnpm|yarn|bun|cargo|poetry|gem|twine)\s+publish\b"
     r"|\bkubectl\s+(?:apply|create|replace|patch|rollout|set|scale|delete)\b|\bhelm\s+(?:install|upgrade|rollback)\b"
@@ -48,12 +50,12 @@ PLAN_PUSH = re.compile(
     r"|\b(?:make|just|npm\s+run|pnpm(?:\s+run)?|yarn(?:\s+run)?|bun\s+run)\s+[\w:.-]*(?:deploy|release|publish)\b",
     re.I,
 )
-PLAN_COMMIT = re.compile(rf"\bgit{_GIT_OPTS}\s+commit\b", re.I)
-COPY_CMD = re.compile(r"\b(scp|rsync|sftp)\b([^\n]*)", re.I)   # a copy is a push only to a remote host:path target
-REMOTE_PATH = re.compile(r"^(?:[\w.-]+@)?[\w.-]{2,}:(?!//)")
+PLAN_COMMIT = compat.lazy_re(rf"\bgit{_GIT_OPTS}\s+commit\b", re.I)
+COPY_CMD = compat.lazy_re(r"\b(scp|rsync|sftp)\b([^\n]*)", re.I)   # a copy is a push only to a remote host:path target
+REMOTE_PATH = compat.lazy_re(r"^(?:[\w.-]+@)?[\w.-]{2,}:(?!//)")
 # A negation in the same clause before the step («Не делать `git push`», "No `git push`", "we will not run git push",
 # "Skip the `git push` step", «Без git push»), or right after it («`git push` не выполнять», "git push is banned").
-NEG_BEFORE = re.compile(
+NEG_BEFORE = compat.lazy_re(
     r"\b(?:don'?t|do\s+not|does\s+not|never|no|not|avoid\w*|skip\w*|won'?t|will\s+not|without|unless|refrain\w*|"
     r"must\s+not|mustn'?t|should\s+not|shouldn'?t|cannot|can'?t|forbid\w*|prohibit\w*|banned|disallow\w*|exclud\w*|"
     r"omit\w*|hold\s+off|instead\s+of|rather\s+than|until\s+(?:the\s+)?user|only\s+(?:after|if|when|once)|"
@@ -63,7 +65,7 @@ NEG_BEFORE = re.compile(
     r"|\bвместо\b",
     re.I,
 )
-NEG_AFTER = re.compile(
+NEG_AFTER = compat.lazy_re(
     r"^[\s`'\"«»)\]*_:—–-]*\(?\s*(?:(?:не|нельзя|запрещ\w*|пока\s+не|только\s+(?:после|если|по)|пропуска\w*|пропуст\w*"
     r"|исключ\w*|отмен\w*)\b|(?:is|are)\s+(?:not|banned|forbidden|prohibited|disallowed|off-limits|excluded)\b"
     r"|(?:must|should|will|shall)\s+not\b|(?:mustn'?t|shouldn'?t|won'?t)\b|not\s+(?:now|yet|allowed|permitted|until)\b"
@@ -72,29 +74,29 @@ NEG_AFTER = re.compile(
     re.I,
 )
 # What ends the clause a negation belongs to: «Do not commit, but push: git push» still pushes.
-CLAUSE_END = re.compile(r"[;!?]|\.(?:\s|$)|\b(?:but|however|then|otherwise|afterwards?|instead(?!\s+of))\b"
+CLAUSE_END = compat.lazy_re(r"[;!?]|\.(?:\s|$)|\b(?:but|however|then|otherwise|afterwards?|instead(?!\s+of))\b"
                         r"|\b(?:но|однако|затем|потом|иначе|после\s+этого)\b", re.I)
 # A step mentioned, not taken: «the last git commit message», "git push hooks", a command inside a quoted message.
-MENTION_AFTER = re.compile(r"^[`'\")\]»]*\s*(?:messages?|msg|history|logs?|style|conventions?|hash(?:es)?|sha|ids?|"
+MENTION_AFTER = compat.lazy_re(r"^[`'\")\]»]*\s*(?:messages?|msg|history|logs?|style|conventions?|hash(?:es)?|sha|ids?|"
                            r"titles?|subjects?|body|authors?|dates?|graph|objects?|range|count|templates?|hooks?|output|"
                            r"errors?|failures?|rejected|сообщени\w*|истори\w*|стил\w*|х[эе]ш\w*|заголов\w*|шаблон\w*|"
                            r"хук\w*)\b", re.I)
-MENTION_BEFORE = re.compile(r"\b(?:last|latest|previous|prior|recent|initial|parent|earlier|existing|older|"
+MENTION_BEFORE = compat.lazy_re(r"\b(?:last|latest|previous|prior|recent|initial|parent|earlier|existing|older|"
                             r"последн\w*|предыдущ\w*|прошл\w*|существующ\w*)\s*[`'\"«]*\s*$", re.I)
 # A section of the plan that lists what won't be done.
-OUT_OF_SCOPE = re.compile(r"out\s+of\s+scope|not\s+(?:doing|in\s+scope)|won'?t\s+do|non-goals?|exclusions?|"
+OUT_OF_SCOPE = compat.lazy_re(r"out\s+of\s+scope|not\s+(?:doing|in\s+scope)|won'?t\s+do|non-goals?|exclusions?|"
                           r"constraints?|restrictions?|вне\s+рамок|не\s+делаем|не\s+входит|исключено|запрещено|"
                           r"ограничени\w*|чего\s+не\s+делать", re.I)
-HEADING = re.compile(r"^\s*(?:#{1,6}\s+.*|\*\*[^*]{1,60}\*\*:?\s*|[^\s][^.!?]{0,60}:\s*)$")
+HEADING = compat.lazy_re(r"^\s*(?:#{1,6}\s+.*|\*\*[^*]{1,60}\*\*:?\s*|[^\s][^.!?]{0,60}:\s*)$")
 
 # ── does the plan change code, and does it check it ──
-SOURCE_FILE = re.compile(r"(?<![\w/.-])(?:[\w.-]+/)*[\w-]+(?:\.[\w-]+)*\.(?:py|pyi|js|mjs|cjs|ts|tsx|jsx|mts|cts|swift|"
+SOURCE_FILE = compat.lazy_re(r"(?<![\w/.-])(?:[\w.-]+/)*[\w-]+(?:\.[\w-]+)*\.(?:py|pyi|js|mjs|cjs|ts|tsx|jsx|mts|cts|swift|"
                          r"kt|kts|go|rs|rb|java|c|cc|cpp|h|hpp|cs|php|m|mm|vue|svelte|dart|scala|lua|ex|exs|sh|sql)\b", re.I)
-FRAMEWORK = re.compile(r"(?:node|next|nuxt|vue|react|express|three|chart|d3|ember|backbone|angular|svelte|solid|deno|"
+FRAMEWORK = compat.lazy_re(r"(?:node|next|nuxt|vue|react|express|three|chart|d3|ember|backbone|angular|svelte|solid|deno|"
                        r"moment|lodash|jquery|socket|electron|nest|meteor|knockout|alpine|preact|gatsby|remix|astro|p5|"
                        r"pixi|leaflet|anime|highlight|marked|day|luxon|axios)\.js", re.I)
-DOC_FILE = re.compile(r"\.(?:md|markdown|rst|txt|adoc|org)\b|\b(?:README|CHANGELOG|LICENSE|CONTRIBUTING)\b", re.I)
-EDIT_VERB = re.compile(
+DOC_FILE = compat.lazy_re(r"\.(?:md|markdown|rst|txt|adoc|org)\b|\b(?:README|CHANGELOG|LICENSE|CONTRIBUTING)\b", re.I)
+EDIT_VERB = compat.lazy_re(
     r"\b(?:edit|edits|edited|editing|change|changes|changed|changing|modify|modifies|modified|modifying|update|updates|"
     r"updated|updating|fix|fixes|fixed|fixing|implement\w*|refactor\w*|rewrite|rewrites|rewrote|rewriting|add|adds|"
     r"added|adding|patch\w*|create|creates|created|creating|write|writes|wrote|writing|rename\w*|move|moves|moved|"
@@ -105,15 +107,15 @@ EDIT_VERB = re.compile(
     r"переимен|внедр|обработ|напис|допис|подправ|доработ|встав|убра|убер)\w*",
     re.I,
 )
-LIST_HEAD = re.compile(r"^\W*(?:\d+[.)]\s*)?[`*_\"']*(?:[\w.-]+/)*[\w.-]+\.\w+[`*_\"']*\s*[:—–-]")
-NO_CODE = re.compile(
+LIST_HEAD = compat.lazy_re(r"^\W*(?:\d+[.)]\s*)?[`*_\"']*(?:[\w.-]+/)*[\w.-]+\.\w+[`*_\"']*\s*[:—–-]")
+NO_CODE = compat.lazy_re(
     r"\bno\s+code\s+changes?\b|\b(?:docs?|documentation)[- ]only\b|\bonly\s+(?:the\s+)?(?:docs|documentation|readme)\b"
     r"|\bwithout\s+(?:touching|changing)\s+(?:the\s+)?code\b|\bcode\s+(?:stays|remains)\s+(?:as\s+is|unchanged)\b"
     r"|\bтолько\s+(?:документац\w*|readme|доки|документы)|\bкод\s+не\s+(?:меня|трога)\w*|\b(?:ничего|ничем)\s+в\s+коде\s+не"
     r"|\bбез\s+изменени\w*\s+(?:в\s+)?код\w*|\bне\s+(?:меняя|трогая)\s+код\w*",
     re.I,
 )
-VERIFY_PLAN_RE = re.compile(  # in words: «run the tests», «проверить сборку», «убедиться, что …» (+ stop.VERIFY's commands)
+VERIFY_PLAN_RE = compat.lazy_re(  # in words: «run the tests», «проверить сборку», «убедиться, что …» (+ stop.VERIFY's commands)
     r"\b(?:test\w*|pytest|run_tests|\w*check\w*|\w*lint\w*|build\w*|verif\w*|smoke|e2e|ui[-_]check(?:\.py)?|mobile\.py|"
     r"doctor\.py|tsc|mypy|ruff|pyright|eslint|xcodebuild|gradlew?|mvn|ctest|compil\w*|benchmark\w*)\b"
     r"|тест|провер|сборк|убед\w*|прогон\w*|компил\w*|линтер\w*",
@@ -123,15 +125,15 @@ MAX_REMEMBERED = 20   # plan hashes refused once per conversation
 
 # Matched with .match() against _body(content): only a message that BEGINS with the marker is a phase change — a
 # subagent [Message] or a quoted note that merely contains it somewhere is not.
-HANDOFF_OFF_RE = re.compile(r"Plan mode is off:\s*this turn runs on\s+(.+?)(?:\.(?=\s|<|$)|\n|<|$)", re.I)
-PLAN_MODE_OFF_RE = re.compile(r"Plan mode is off\b", re.I)
-PLAN_REVIEW_RE = re.compile(r"\[plan review\]", re.I)
+HANDOFF_OFF_RE = compat.lazy_re(r"Plan mode is off:\s*this turn runs on\s+(.+?)(?:\.(?=\s|<|$)|\n|<|$)", re.I)
+PLAN_MODE_OFF_RE = compat.lazy_re(r"Plan mode is off\b", re.I)
+PLAN_REVIEW_RE = compat.lazy_re(r"\[plan review\]", re.I)
 _PRODUCT_ROOTS = ("~/.gemini/antigravity", "~/.gemini/antigravity-cli", "~/.gemini/antigravity-ide")
-_PBTXT_STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"')
-_PLAN_EXECUTE_PBTXT_RE = re.compile(r"(?:^|[\s{}])plan_execute\s*:\s*true\b", re.I)
-_WRAPPER_RE = re.compile(r"^[ \t]*<SYSTEM_MESSAGE>[ \t]*\r?$", re.M)
+_PBTXT_STRING_RE = compat.lazy_re(r'"(?:\\.|[^"\\])*"')
+_PLAN_EXECUTE_PBTXT_RE = compat.lazy_re(r"(?:^|[\s{}])plan_execute\s*:\s*true\b", re.I)
+_WRAPPER_RE = compat.lazy_re(r"^[ \t]*<SYSTEM_MESSAGE>[ \t]*\r?$", re.M)
 _PREAMBLE = "The following is a <SYSTEM_MESSAGE>"
-_ROLE_OK_RE = re.compile(r"[\w .()/+-]+")
+_ROLE_OK_RE = compat.lazy_re(r"[\w .()/+-]+")
 MAX_ROLE = 60
 # The Orchestrator's executor as Antigravity 2.35.2 lists it (GetAvailableModels plan-execute-config): only the fallback
 # for hooks/client.py's snapshot, which names it live.

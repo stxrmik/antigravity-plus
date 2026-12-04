@@ -1214,8 +1214,7 @@ def render(task: dict, state: str, info: dict, full: bool = False,
         commands += parse(task, n, final=False).get("commands") or []
     if commands:
         lines += ["", "Commands it ran (exit code):"]
-        for c in commands[-10:]:
-            lines.append(d.format_command(c))
+        lines += d.command_lines(commands, task)
     blocked = info.get("denied") or []
     if blocked:
         lines += ["", "⚠ Not allowed without a person's approval (a headless run can't ask — the agent went on "

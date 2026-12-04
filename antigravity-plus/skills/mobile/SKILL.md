@@ -54,7 +54,8 @@ when the user asks and you name it with `--device`.
 - iOS: `type` replaces the whole text of a field (any language). `key enter` presses return on the on-screen
   keyboard (it's up while a field has the focus; `ui` says so); to submit a form, its own button is surer. Touches
   need the built-in helper; if it reports that this Xcode isn't supported, screenshots, launching, links and logs
-  still work.
+  still work. `--shot` and `run` take the picture as soon as the screen stops changing (at most `--wait` seconds:
+  1, for `run` 3); a note says when it was still moving or the app showed nothing yet — `wait` for a text, then `shot`.
 - Taps that change nothing at all (two different taps, the same screenshot): `mobile.py boot --restart` checks
   whether the simulator takes touches and repairs it if it doesn't (its apps restart). `boot` does the same check
   when it starts one.

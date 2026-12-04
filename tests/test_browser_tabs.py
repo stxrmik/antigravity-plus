@@ -57,7 +57,8 @@ check(
 )
 check(
     "getTargetWindowForTabMode checks chat window, last-focused normal window, all normal windows, then creates normal window",
-    "async function getTargetWindowForTabMode(focus)" in bg_src
+    "function getTargetWindowForTabMode(focus)" in bg_src
+    and "async function targetWindowForTabMode(focus)" in bg_src
     and "getActiveChatWindowId()" in bg_src
     and 'chrome.windows.getLastFocused({ windowTypes: ["normal"] })' in bg_src
     and 'chrome.windows.getAll({ windowTypes: ["normal"] })' in bg_src
@@ -74,20 +75,26 @@ check(
     and "getTargetWindowForTabMode(focus)" in open_body,
 )
 check(
-    "open supports background: true (inactive tab) and activates tab by default without focusing window unless focus is passed",
-    "Boolean(args.background)" in open_body
-    and "const makeActive = focus || !background;" in open_body
-    and "active: makeActive" in open_body
-    and "if (focus && tab.windowId != null)" in open_body,
+    "open works in a background tab: a new tab is active only with focus (or in the agent window the user isn't in), "
+    "navigation never activates, and only focus raises the window",
+    "active: focus || showInAgentWindow" in open_body
+    and "showInAgentWindow = Boolean(win && !win.focused)" in open_body
+    and "...(focus ? { active: true } : {})" in open_body
+    and "if (focus && tab.windowId != null)" in open_body
+    and open_body.count("focused: true") == 1
+    and "makeActive" not in open_body and "shouldActivate" not in open_body,
 )
 check(
-    "open reuses lastAgentTabId and groups only [tab.id] into Antigravity group",
-    "state.lastAgentTabId" in open_body
+    "open reuses the agent's own tab (or, for an unknown caller, lastAgentTabId unless another agent works there) "
+    "and groups only [tab.id] into Antigravity group",
+    "owner ? agentTabs.lastTab(owner) : state.lastAgentTabId" in open_body
+    and 'agentTabs.claimedByOther(reuseId, "")' in open_body
+    and "!args.newTab && !route.newTab" in open_body
     and "ensureInAntigravityGroup(tab)" in open_body
-    and "rememberAgentTab(finalTab.id)" in open_body,
+    and "rememberAgentTab(finalTab.id, owner)" in open_body,
 )
 
-m_group = re.search(r"async function ensureInAntigravityGroup\(tab\)\s*\{([\s\S]*?)\n\}", bg_src)
+m_group = re.search(r"async function groupIntoAntigravity\(tab\)\s*\{([\s\S]*?)\n\}", bg_src)
 group_body = m_group.group(1) if m_group else ""
 check(
     "ensureInAntigravityGroup scopes group lookup to tab.windowId and only groups [tab.id]",

@@ -112,6 +112,12 @@ def bypass_work(payload: dict) -> Optional[Union[str, Tuple[str, str]]]:
     return msg
 
 
+LONG_TURN_AGAIN = ('<user_instructions source="Antigravity Plus">\n'
+                   "You have been working for a while: re-read the user's messages in the last <user_instructions> "
+                   "block above (nothing new since) — make sure you are still doing what was asked, within those "
+                   "constraints, and that nothing requested has been dropped.\n</user_instructions>")
+
+
 def access_line(access: Optional[dict], revoked: Optional[dict]) -> Optional[str]:
     if access:
         how = (f" (message {access['n']})" if access.get("n") else f" for this project ({access.get('source', '')})")
@@ -197,10 +203,17 @@ def decide(payload: dict) -> Optional[str]:
             conv.store(payload["conversationId"], st)
         return None
     hint = reason == "compaction" and len(st["checkpoints"]) >= 2 and not inj.get("handoff_hint")
+    bans, access_text = conv.active_bans(users), access_line(access, revoked)
+    import hashlib
+    sig = hashlib.sha1(render(users, bans, "", 0, False, access_text).encode("utf-8")).hexdigest()[:12]
     st["injected"] = {**inj, "users": n, "checkpoint": last_cp, "step": st["last_step"], "reason": reason,
-                      "handoff_hint": inj.get("handoff_hint") or hint, "access": access_key}
+                      "handoff_hint": inj.get("handoff_hint") or hint, "access": access_key, "sig": sig}
     conv.store(payload["conversationId"], st)
-    return render(users, conv.active_bans(users), reason, len(st["checkpoints"]), hint, access_line(access, revoked))
+    if reason == "long_turn" and inj.get("sig") == sig:
+        # The same messages as the last block, which is still in the context (injected blocks stay until a
+        # compaction): a pointer to it, not another copy — 39 of 168 blocks on real conversations were repeats.
+        return LONG_TURN_AGAIN
+    return render(users, bans, reason, len(st["checkpoints"]), hint, access_text)
 
 
 def other_agents(payload: dict) -> Optional[str]:
@@ -298,9 +311,26 @@ def lsp_work(payload: dict) -> Optional[str]:
     return msg
 
 
+def _fresh(payload: dict, *marks: Tuple[str, str]) -> bool:
+    """A user message that one of these (state section, field) marks hasn't handled yet — the only time memory_hints,
+    facts and objective have anything to say. Checked before importing them: their regexes cost ~35 ms of every model
+    call (PreInvocation runs before each one), for a message that comes once a turn."""
+    st = conv.load(payload)
+    if not st or not st.get("users"):
+        return False
+    n = len(conv.with_current(st, payload))
+    for sec, field in marks:
+        done = st.get(sec)
+        if n > ((done.get(field) or 0) if isinstance(done, dict) else 0):
+            return True
+    return False
+
+
 def memory_work(payload: dict) -> Optional[str]:
     """Memory for a new user message (main agent only; hooks/memory_hints.py): the saved memories it is about, and
     whether it sounds lasting enough to save along the way."""
+    if not _fresh(payload, ("mem", "recall"), ("mem", "hint")):
+        return None
     import memory_hints
     st = conv.load(payload)
     parts = []
@@ -317,6 +347,8 @@ def memory_work(payload: dict) -> Optional[str]:
 
 def facts_work(payload: dict) -> Optional[str]:
     """A question that needs facts from outside or from the code: look it up and cite the source (hooks/facts.py)."""
+    if not _fresh(payload, ("facts", "hint")):
+        return None
     import facts
     st = conv.load(payload)
     msg = facts.message(payload, st)
@@ -328,6 +360,8 @@ def facts_work(payload: dict) -> Optional[str]:
 def objective_work(payload: dict) -> Optional[str]:
     """A message that disputes what the agent said, guesses at a cause, asks for its opinion or is worded to get a
     «да»: what an honest answer to it takes (hooks/objective.py)."""
+    if not _fresh(payload, ("objective", "hint")):
+        return None
     import objective
     st = conv.load(payload)
     msg = objective.message(payload, st)

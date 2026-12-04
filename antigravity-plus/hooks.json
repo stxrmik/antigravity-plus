@@ -24,7 +24,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 hooks/guard.py",
+            "command": "python3 hooks/run.py guard",
             "timeout": 30
           }
         ]
@@ -34,7 +34,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 hooks/guard.py",
+            "command": "python3 hooks/run.py guard",
             "timeout": 30
           }
         ]
@@ -44,7 +44,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 hooks/guard.py",
+            "command": "python3 hooks/run.py guard",
             "timeout": 30
           }
         ]
@@ -54,7 +54,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 hooks/guard.py",
+            "command": "python3 hooks/run.py guard",
             "timeout": 30
           }
         ]
@@ -64,8 +64,18 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 hooks/guard.py",
+            "command": "python3 hooks/run.py guard",
             "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "call_mcp_tool",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 hooks/mcp_call.py",
+            "timeout": 10
           }
         ]
       }

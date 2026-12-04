@@ -32,36 +32,36 @@ BRAIN = os.path.expanduser("~/.gemini/antigravity/brain")
 MSG_LIMIT = 3000          # chars kept per user message
 STATE_TTL_DAYS = 14
 
-HEAD = re.compile(rb'"type":\s*"(USER_INPUT|CHECKPOINT|PLANNER_RESPONSE)"')
-STEP = re.compile(rb'"step_index":\s*(\d+)')
+HEAD = compat.lazy_re(rb'"type":\s*"(USER_INPUT|CHECKPOINT|PLANNER_RESPONSE)"')
+STEP = compat.lazy_re(rb'"step_index":\s*(\d+)')
 # Background work (hooks/parallel.py): invoke_subagent results, commands and timers sent to the background, messages
 # back from them, and the ways agents wait for them.
-BG_HEAD = re.compile(rb'"type":\s*"(PLANNER_RESPONSE|GENERIC|SYSTEM_MESSAGE)"')
+BG_HEAD = compat.lazy_re(rb'"type":\s*"(PLANNER_RESPONSE|GENERIC|SYSTEM_MESSAGE)"')
 CREATED = b"Created the following subagent"
 BG_STARTED = b"running as a background task"
-BG_TASK = re.compile(r"running as a background task with task id:\s*(\S+)\s*\n\s*Task Description:\s*([^\n]*)")
-AGENT_ID = re.compile(r'"conversationId":\s*"([\w-]{8,80})"')
-REPORT = re.compile(rb"\[Message\] timestamp=(\S+) sender=([\w./:-]+)")
-GONE_IDLE = re.compile(rb"Subagent ([\w-]{8,80}) has gone idle")
-SUBAGENT_ERROR = re.compile(rb'The subagent [^\n]{1,200} with id \\?"([\w-]{8,80})\\?" encountered an error')
+BG_TASK = compat.lazy_re(r"running as a background task with task id:\s*(\S+)\s*\n\s*Task Description:\s*([^\n]*)")
+AGENT_ID = compat.lazy_re(r'"conversationId":\s*"([\w-]{8,80})"')
+REPORT = compat.lazy_re(rb"\[Message\] timestamp=(\S+) sender=([\w./:-]+)")
+GONE_IDLE = compat.lazy_re(rb"Subagent ([\w-]{8,80}) has gone idle")
+SUBAGENT_ERROR = compat.lazy_re(rb'The subagent [^\n]{1,200} with id \\?"([\w-]{8,80})\\?" encountered an error')
 STILL_RUNNING = b"content=Background command is still running"
-BG_FINISHED_MSG = re.compile(rb'Task id \\?"([^"\\]+)\\?" finished with result:')
+BG_FINISHED_MSG = compat.lazy_re(rb'Task id \\?"([^"\\]+)\\?" finished with result:')
 # The result a finished background command reports (decoded): what says it failed, the first match is shown
 # (hooks/progress.py). An `echo "EXIT=$?"` after a failing build still exits 0, so its words count too.
-BG_RESULT = re.compile(r'Task id "?([^"\s]+)"? finished with result:(.*?)(?=\[Message\] timestamp=|</SYSTEM_MESSAGE>|\Z)', re.S)
-BG_FAILED = re.compile(r"\bBUILD FAILED\b|^FAILURE: |Traceback \(most recent call last\)|\b[1-9]\d* (?:failed|failing|errors?)\b|"
+BG_RESULT = compat.lazy_re(r'Task id "?([^"\s]+)"? finished with result:(.*?)(?=\[Message\] timestamp=|</SYSTEM_MESSAGE>|\Z)', re.S)
+BG_FAILED = compat.lazy_re(r"\bBUILD FAILED\b|^FAILURE: |Traceback \(most recent call last\)|\b[1-9]\d* (?:failed|failing|errors?)\b|"
                        r"^FAILED\b|\bFAILED \(|npm ERR!|^error(?:\[\w+\])?: |^E\s{2,}\w", re.M)
-BG_EXIT = re.compile(r"(?:exited with code|exit code:?|\bEXIT\w*=)\s*[1-9]\d*")  # when nothing above says why
+BG_EXIT = compat.lazy_re(r"(?:exited with code|exit code:?|\bEXIT\w*=)\s*[1-9]\d*")  # when nothing above says why
 PIGGY_POLLS = (3, 10)     # steps that check on running work alongside other calls: polling hints at these counts
-STATUS_CHECK = re.compile(r"\b(status|progress|done yet|are you done|finished yet|ready yet|answer now|provide (your|the) "
+STATUS_CHECK = compat.lazy_re(r"\b(status|progress|done yet|are you done|finished yet|ready yet|answer now|provide (your|the) "
                           r"(answer|result|report)|how(?:'s| is) it going)\b|как\s+(дела|успехи|прогресс)|готов[оа]?\s*\?|"
                           r"\bстатус|\bну\s+что\b", re.I)
-WAIT_CMD = re.compile(r"^\s*(sleep\s+\d|timeout\s+(/t\s+)?\d|start-sleep\b|echo\s+[\"']?(waiting|wait\b|жду))", re.I)
+WAIT_CMD = compat.lazy_re(r"^\s*(sleep\s+\d|timeout\s+(/t\s+)?\d|start-sleep\b|echo\s+[\"']?(waiting|wait\b|жду))", re.I)
 # A delegated agent talking to Claude Code (claude-code/skills/antigravity/scripts/delegate.py): its questions, and
 # Claude Code's answers, messages and follow-ups, which arrive as agent messages from "system" (delegate.py ANSWER,
 # MESSAGE and FOLLOW_UP start like this).
-CLAUDE_ASK = re.compile(r"delegate\.py[\"']?\s+ask\b")
-CLAUDE_SAYS = re.compile(rb"sender=system\b[^\n]{0,200}?content=(?:Claude Code answers your question|Claude Code says:|"
+CLAUDE_ASK = compat.lazy_re(r"delegate\.py[\"']?\s+ask\b")
+CLAUDE_SAYS = compat.lazy_re(rb"sender=system\b[^\n]{0,200}?content=(?:Claude Code answers your question|Claude Code says:|"
                          rb"Follow-up from Claude Code:)")
 # Antigravity's native swarm: the coordinator's `swarm` tool adds members (action add: name, brief, n or tasks for a
 # numbered group <name>-1..<name>-k) and kills them (action kill: name, a group by its prefix); the members talk on a
@@ -71,40 +71,40 @@ SWARM_GROUP_MAX = 64      # copies of one numbered group tracked
 POLL_TIMER = 180          # schedule timers shorter than this, set while work is running, are polling
 BG_KEEP = 60              # finished entries kept in the state
 # How the steps go (hooks/speed.py).
-TOKENS = re.compile(rb'"(input_tokens|cache_read_tokens)":\s*(\d+)')
-CREATED_AT = re.compile(rb'"created_at":\s*"([0-9T:.+Z -]{10,40})"')
-EXIT = re.compile(r"Command exited with code (-?\d+)")
+TOKENS = compat.lazy_re(rb'"(input_tokens|cache_read_tokens)":\s*(\d+)')
+CREATED_AT = compat.lazy_re(rb'"created_at":\s*"([0-9T:.+Z -]{10,40})"')
+EXIT = compat.lazy_re(r"Command exited with code (-?\d+)")
 SANDBOX_NOTE = "There were sandbox errors"
-SANDBOX_DENIED = re.compile(r"operation not permitted|permission denied|not permitted|could not resolve host|"
+SANDBOX_DENIED = compat.lazy_re(r"operation not permitted|permission denied|not permitted|could not resolve host|"
                             r"nodename nor servname|network is unreachable|read-only file system|sandbox-exec", re.I)
-NO_MATCH = re.compile(r"^(rg|grep|egrep|fgrep|git\s+grep|test|\[|diff|cmp|which|command\s+-v|pgrep)\b")
-SHOWING = re.compile(rb"Showing lines (\d+)-(\d+) of (\d+)")
+NO_MATCH = compat.lazy_re(r"^(rg|grep|egrep|fgrep|git\s+grep|test|\[|diff|cmp|which|command\s+-v|pgrep)\b")
+SHOWING = compat.lazy_re(rb"Showing lines (\d+)-(\d+) of (\d+)")
 BIG_OUTPUT = 30_000       # chars of one tool result that are worth a word (~8k tokens)
 BIG_LINES = 600           # a whole file this long, read without a range
 SBX_WINDOW = 4            # commands within which a retry outside the sandbox counts as the fix
 SUBCOMMANDS = {"git", "npm", "pnpm", "yarn", "bun", "go", "cargo", "make", "pip", "pip3", "uv", "poetry", "brew", "gh",
                "swift", "flutter", "dotnet", "composer", "bundle", "rails", "kubectl", "terraform"}
-SCRIPTED = re.compile(r"(python[\d.]*|py|node|deno|ruby|perl|php|bash|sh|zsh|pwsh|powershell|osascript|npx|uvx)")
-ABSOLUTE = re.compile(r"[/\\~]|[A-Za-z]:[\\/]")  # /usr/bin/x, ~/bin/x, C:\x, C:/x, \\server\share — on any OS
-SEP = re.compile(r"[\\/]")
+SCRIPTED = compat.lazy_re(r"(python[\d.]*|py|node|deno|ruby|perl|php|bash|sh|zsh|pwsh|powershell|osascript|npx|uvx)")
+ABSOLUTE = compat.lazy_re(r"[/\\~]|[A-Za-z]:[\\/]")  # /usr/bin/x, ~/bin/x, C:\x, C:/x, \\server\share — on any OS
+SEP = compat.lazy_re(r"[\\/]")
 # What the agent learns from (hooks/memory_hints.py): memory files it writes, commands on servers and deploys, and runs
 # of failing commands that finally worked.
-MEMORY_PATH = re.compile(r"[/\\]\.gemini[/\\]antigravity-plus[/\\]memory[/\\](?:personal|projects[/\\][^/\\]+)[/\\][^/\\]+\.md$"
+MEMORY_PATH = compat.lazy_re(r"[/\\]\.gemini[/\\]antigravity-plus[/\\]memory[/\\](?:personal|projects[/\\][^/\\]+)[/\\][^/\\]+\.md$"
                          r"|[/\\]\.claude[/\\]projects[/\\][^/\\]+[/\\]memory[/\\][^/\\]+\.md$", re.I)
-REMOTE = re.compile(r"(^|[/\s])(ssh|scp|rsync|sftp|mosh|sshpass|kubectl|helm|ansible\S*|terraform|pulumi|gcloud|doctl|hcloud|"
+REMOTE = compat.lazy_re(r"(^|[/\s])(ssh|scp|rsync|sftp|mosh|sshpass|kubectl|helm|ansible\S*|terraform|pulumi|gcloud|doctl|hcloud|"
                     r"flyctl|fly|vercel|netlify|heroku|wrangler|railway|aws|az|kamal)(\s|$)|deploy", re.I)
 FIXED_WITHIN = 6          # commands after a run of failures within which a success counts as the way that works
 LEARN_KEEP = 40
 # Failing tests, builds, linters and CI checks are work in progress, not something about the environment to learn.
-CHECK_RUN = re.compile(r"\b(pytest|unittest|tox|nox|jest|vitest|mocha|tsc|eslint|ruff|mypy|flake8|pylint|xcodebuild|"
+CHECK_RUN = compat.lazy_re(r"\b(pytest|unittest|tox|nox|jest|vitest|mocha|tsc|eslint|ruff|mypy|flake8|pylint|xcodebuild|"
                        r"swiftlint|phpunit|rspec|ctest)\b|\b(npm|pnpm|yarn|bun)\s+(run\s+)?(test|build|lint|check|typecheck)\b"
                        r"|\b(go|cargo|swift|dotnet)\s+(test|build|vet|check)\b|\bmake\s+(test|check|build|lint)\b"
                        r"|(?<![\w-])ci\.py\b|\bgh\s+(run|pr\s+checks)\b|\bglab\s+ci\b", re.I)
-REQUEST = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
-TAGS = re.compile(r"<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|[A-Z_]+_METADATA)>.*?</\1>", re.S)
+REQUEST = compat.lazy_re(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
+TAGS = compat.lazy_re(r"<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|[A-Z_]+_METADATA)>.*?</\1>", re.S)
 
 # Standing instructions worth highlighting (negations, scope limits, "always/only", "until I say").
-CONSTRAINT = re.compile(
+CONSTRAINT = compat.lazy_re(
     r"\bне\s+(надо|нужно|стоит|трогай|меняй|удаляй|ломай|пушь|пуш|коммить|деплой|заливай|запускай|ставь|используй|"
     r"делай|добавляй|переписывай|забудь)|\b(ничего\s+)?не\s+\w+(й|йте|ь|ьте)\b|\bникогда\b|\bвсегда\b|"
     r"\bтолько\b|\bбез\s+\w+|\bпока\s+(что\s+)?(не|без)\b|\bпока\s+я\s+не\b|\bсамое\s+главное\b|\bважно\b|"
@@ -464,11 +464,11 @@ def _words(s: str, limit: int = 6) -> List[str]:
     return words or [w.strip("\"'") for w in s.split()[:limit]]
 
 
-SEARCH_PROG = re.compile(r"^(?:rg|grep|egrep|ag|git\s+grep)\b")
+SEARCH_PROG = compat.lazy_re(r"^(?:rg|grep|egrep|ag|git\s+grep)\b")
 SEARCH_OPTS_WITH_VALUE = {"-g", "--glob", "-t", "--type", "-T", "--type-not", "-A", "-B", "-C", "-m", "--max-count",
                           "--include", "--exclude", "--exclude-dir", "-f", "--file", "-d", "--max-depth", "--color",
                           "--colors", "-M", "--max-columns", "-j", "--threads", "--sort", "--sortr"}
-TEXT_TARGET = re.compile(r"\.(log|txt|md|json|ya?ml|toml|ini|cfg|conf|csv|html?|xml|lock)$|(^|/)(logs?|tmp)(/|$)", re.I)
+TEXT_TARGET = compat.lazy_re(r"\.(log|txt|md|json|ya?ml|toml|ini|cfg|conf|csv|html?|xml|lock)$|(^|/)(logs?|tmp)(/|$)", re.I)
 NOT_SYMBOL = {"TODO", "FIXME", "XXX", "NOTE", "HACK", "ERROR", "Error", "WARNING", "DEBUG", "INFO", "import", "from",
               "def", "class", "func", "fun", "function", "return", "self", "this", "true", "false", "None", "null",
               "http", "https", "localhost"}
@@ -724,16 +724,16 @@ def with_current(st: Optional[dict], payload: dict) -> List[dict]:
 
 # Full access: one grant from the user lets the agent run every plugin command without asking (see rules "Full access").
 # Only the user's own messages count — never text from tools, pages or files.
-GRANT = re.compile(r"\b(даю|дам|выдаю|разрешаю|включаю|включи|дай|даём|даем|предоставляю)\s+(тебе\s+|вам\s+)?полн\w*\s+доступ"
+GRANT = compat.lazy_re(r"\b(даю|дам|выдаю|разрешаю|включаю|включи|дай|даём|даем|предоставляю)\s+(тебе\s+|вам\s+)?полн\w*\s+доступ"
                    r"|полн\w*\s+доступ\w*\s*[—:-]?\s*(да|разрешаю|даю|ок|включ)"
                    r"|\b(grant|give)\s+(you\s+)?full\s+access|\bfull\s+access\s*[:—-]?\s*(granted|on|yes)\b"
                    r"|^\s*/full-access(\s+on)?\s*$", re.I)
-AFFIRM = re.compile(r"^\W*(да|ага|ок(ей)?|согласен|согласна|разрешаю|даю|давай|конечно|можно|yes|ok|sure|go ahead)\b", re.I)
-ASKED = re.compile(r"полн\w*\s+доступ|full\s+access", re.I)
-REVOKE = re.compile(r"(забира\w*|отзыва\w*|отзову|отозв\w*|отключ\w*|выключ\w*|убер\w*|сними)\s+(у\s+тебя\s+)?полн\w*\s+доступ"
+AFFIRM = compat.lazy_re(r"^\W*(да|ага|ок(ей)?|согласен|согласна|разрешаю|даю|давай|конечно|можно|yes|ok|sure|go ahead)\b", re.I)
+ASKED = compat.lazy_re(r"полн\w*\s+доступ|full\s+access", re.I)
+REVOKE = compat.lazy_re(r"(забира\w*|отзыва\w*|отзову|отозв\w*|отключ\w*|выключ\w*|убер\w*|сними)\s+(у\s+тебя\s+)?полн\w*\s+доступ"
                     r"|без\s+полного\s+доступа|верни\s+(вопросы|подтверждени\w*)|спрашивай\s+(снова|опять|разрешени\w*)"
                     r"|\brevoke\b.*\bfull\s+access|\bfull\s+access\b\s*[:—-]?\s*off\b|^\s*/full-access\s+off\s*$", re.I)
-PROJECT_SCOPE = re.compile(r"навсегда|всегда|для\s+(всего\s+|этого\s+)?проекта|во\s+всех\s+разговорах|for\s+this\s+project|\balways\b", re.I)
+PROJECT_SCOPE = compat.lazy_re(r"навсегда|всегда|для\s+(всего\s+|этого\s+)?проекта|во\s+всех\s+разговорах|for\s+this\s+project|\balways\b", re.I)
 
 
 def access_events(users: List[dict]) -> List[dict]:
@@ -805,20 +805,20 @@ def _project_grant(ws: str, grant: Optional[bool], drop: bool = False) -> Option
 # Bypass Mode: the user's own message switches it on or off for every conversation (settings "bypassMode"); the guard
 # then approves commands and edits itself and stops only at system-level danger (hooks/guard.py, SYSTEM_RULES).
 # Only messages the user typed count — not a brief from Claude Code, not tools, pages or files, not a subagent's task.
-BYPASS_ON = re.compile(
+BYPASS_ON = compat.lazy_re(
     r"^\s*/bypass(\s+on)?\s*[.!]?\s*$"
     r"|(?<!не\s)\b(включи|включаю|вруби|активируй)\s+(мне\s+)?(режим\s+)?(bypass|байпас)"
     r"|(?<!не\s)\b(включи|включаю|вруби|активируй)\s+режим\s+без\s+(вопросов|подтверждений|разрешений)"
     r"|(?<!not\s)(?<!n't\s)\b(enable|turn\s+on|switch\s+on)\s+(the\s+)?bypass"
     r"|^\s*bypass(\s+mode)?\s*[:—-]?\s*(on|вкл\w*)\s*[.!]?\s*$", re.I)
-BYPASS_OFF = re.compile(
+BYPASS_OFF = compat.lazy_re(
     r"^\s*/bypass\s+off\s*[.!]?\s*$"
     r"|\b(выключи|выключаю|отключи|отключаю|выруби|деактивируй|убери)\s+(режим\s+)?(bypass|байпас)"
     r"|\b(выключи|отключи|убери)\s+режим\s+без\s+(вопросов|подтверждений|разрешений)"
     r"|\b(disable|turn\s+off|switch\s+off)\s+(the\s+)?bypass"
     r"|^\s*bypass(\s+mode)?\s*[:—-]?\s*(off|выкл\w*)\s*[.!]?\s*$"
     r"|верни\s+(вопросы|подтверждени\w*|запросы\s+разрешени\w*)", re.I)
-SLASH_LINK = re.compile(r"\[(/[\w-]+)\]\(slash_command://[^)]*\)")  # a command picked from the menu
+SLASH_LINK = compat.lazy_re(r"\[(/[\w-]+)\]\(slash_command://[^)]*\)")  # a command picked from the menu
 SETTINGS = os.path.expanduser("~/.gemini/antigravity-plus/settings.json")
 
 

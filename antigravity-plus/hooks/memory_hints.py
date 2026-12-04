@@ -60,15 +60,15 @@ RECALL_STOP = {"тольк", "также", "тоже", "очень", "прост
 _IMP = (r"(?:(?!очень\b|теперь\b)[а-яё]{2,}(?:ай|яй|уй|юй|[бвгджзклмнпрфхцчшщ]ь|йся|ись)|пиши|говори|спроси|удали|"
         r"запусти|объясни|сообщи|уточни|бери|клади|сохрани|держи|следи|жди|смотри|покажи|скажи|предупреди|пришли|"
         r"переведи|коммить|пушь|деплой|мержи|открой|закрой)(?:те|тесь)?")
-REMEMBER = re.compile(
+REMEMBER = compat.lazy_re(
     r"\bзапомни(?:те)?\b|\bзапоминай(?:те)?\b|\b(?:сохрани|добавь|занеси|запиши)(?:те)?\s+(?:это\s+|себе\s+)?в\s+памят"
     r"|\bна\s+будущее\b|\bвпредь\b|\bна\s+заметку\b|\bимей(?:те)?\s+в\s+виду\b"
     r"|\b(?:в\s+следующий\s+раз|в\s+дальнейшем|в\s+будущем)\s+(?:\w+\s+)?" + _IMP + r"\b"
     r"|^\W*(?:please\s+)?remember\b|\bremember\s+(?:that|this|to)\b|\bkeep\s+in\s+mind\b|\bfrom\s+now\s+on\b"
     r"|\bgoing\s+forward\b|\bfor\s+future\s+reference\b|\bnext\s+time\s+(?:you\s+)?\w+|^\s*/remember\b", re.I)
-NOT_REMEMBER = re.compile(r"\bне\s+(?:надо\s+|нужно\s+|стоит\s+)?(?:запомина\w*|запомни\w*|сохраня\w*\s+в\s+памят\w*)|"
+NOT_REMEMBER = compat.lazy_re(r"\bне\s+(?:надо\s+|нужно\s+|стоит\s+)?(?:запомина\w*|запомни\w*|сохраня\w*\s+в\s+памят\w*)|"
                           r"\bзабудь|\bdon'?t\s+(?:remember|save\s+(?:it|this))\b|\bforget\b", re.I)
-CORRECTION = re.compile(
+CORRECTION = compat.lazy_re(
     r"\bя\s+же\s+(?:говорил|просил|сказал|писал|объяснял|предупреждал)\w*|\bсколько\s+(?:раз\s+)?(?:тебе\s+)?(?:можно\s+)?"
     r"(?:повторять|говорить|просить|объяснять)\b|\bсколько\s+можно\s*(?:[!.…]|$)|\b(?:опять|снова)\s+ты\b|\bты\s+(?:опять|снова)\b"
     r"|\b(?:опять|снова)\s+(?:то\s+же\s+самое|за\s+сво[её])|\bкто\s+тебя\s+просил\b|\bя\s+не\s+(?:просил|разрешал)\b"
@@ -77,8 +77,8 @@ CORRECTION = re.compile(
     r"|\bI\s+(?:told|asked)\s+you\b|\bI\s+already\s+said\b|\bstop\s+(?:doing|adding|asking|changing|using)\b"
     r"|\bdon'?t\s+do\s+that\s+again\b|\bthat'?s\s+not\s+what\s+I\s+(?:asked|wanted|meant)\b|\bI\s+didn'?t\s+ask\s+(?:you\s+)?(?:for|to)\b",
     re.I)
-CORRECTION_SOFT = re.compile(r"\bзачем\s+ты\b|\bwhy\s+did\s+you\b", re.I)
-PREFERENCE = re.compile(
+CORRECTION_SOFT = compat.lazy_re(r"\bзачем\s+ты\b|\bwhy\s+did\s+you\b", re.I)
+PREFERENCE = compat.lazy_re(
     r"\b(?:всегда|никогда\s+не|по\s+умолчанию|каждый\s+раз|в\s+любом\s+проекте|во\s+всех\s+(?:проектах|разговорах))\s+"
     r"(?:(?:сам|сама|сначала|сразу|только|тоже|ещё|еще|лучше|мне)\s+)?" + _IMP + r"\b"
     r"|\b(?:всегда|никогда\s+не)\s+(?:надо|нужно|стоит|должен|должна|должны)\b"
@@ -94,14 +94,14 @@ PREFERENCE = re.compile(
     r"hate\s+(?:it\s+)?when)\b|\bby\s+default\b|\b(?:in|for)\s+(?:every|all)\s+projects?\b|\bdon'?t\s+(?:ask|bother)\s+me\b"
     r"|\bstop\s+asking\b|\bdon'?t\s+suggest\b|\b(?:reply|answer|write|respond|talk)\s+(?:to\s+me\s+)?(?:shorter|briefly|"
     r"concisely|in\s+(?:russian|english))\b", re.I)
-ABOUT_USER = re.compile(
+ABOUT_USER = compat.lazy_re(
     r"\bя\s+(?:работаю|использую|пользуюсь|сижу\s+на|программирую|пишу\s+на|разработчик|дизайнер|новичок|студент|"
     r"не\s+программист|не\s+разбираюсь|только\s+начинаю|занимаюсь|живу\s+в)\b"
     r"|\bу\s+меня\s+(?:мак|macbook|макбук|windows|винд\w*|линукс|linux|ubuntu|m[1-5]\b|iphone|айфон|android|андроид|"
     r"подписк\w*|тариф\w*)"
     r"|\bI(?:'m|\s+am)\s+an?\s+(?:\w+\s+)?(?:developer|designer|student|beginner|engineer|programmer)\b"
     r"|\bI\s+(?:use|work\s+(?:on|with|at|as))\b|\bmy\s+(?:setup|laptop|machine|stack)\b", re.I)
-PROJECT_FACT = re.compile(
+PROJECT_FACT = compat.lazy_re(
     r"\bдедлайн\w*|\bсрок\w*\s+(?:до|к)\s|\bк\s+(?:понедельнику|вторнику|среде|четвергу|пятнице|субботе|воскресенью|"
     r"концу\s+(?:недели|месяца))|\bрелиз\w*\s+(?:в|на|до|через)\b|\bзаказчик\w*|\bклиент\w*\s+(?:хочет|просит|попросил\w*)"
     r"|\bрешили\b|\bдоговорились\b|\bмы\s+(?:выбрали|остановились\s+на|перешли\s+на|используем|деплоим|храним)\b"
@@ -110,7 +110,7 @@ PROJECT_FACT = re.compile(
     r"|\bхостинг\w*|\b(?:панель|админк\w*|дашборд\w*|мониторинг\w*|grafana|sentry|jira|notion|confluence|figma|linear|trello)\b"
     r".{0,40}https?://|\bdeadline\b|\bwe\s+(?:decided|agreed|use|deploy|chose|switched\s+to)\b"
     r"|\b(?:production|prod|staging)\s+(?:is|runs)\b|\bdeploy\w*\s+(?:via|with|through)\b|\bthe\s+client\s+wants\b", re.I)
-CONFIRM = re.compile(
+CONFIRM = compat.lazy_re(
     r"\bименно\s+так\b|\bто,?\s+что\s+(?:нужно|надо|я\s+хотел\w*)\b|\bтак\s+и\s+(?:делай|продолжай|надо|оставь|оставим)\b"
     r"|\bвот\s+так\s+(?:и\s+)?(?:надо|делай|правильно)\b|\bтак\s+(?:гораздо\s+|намного\s+|куда\s+)?лучше\b|\bидеально\b"
     r"|\bexactly\s+what\s+I\b|\bperfect,?\s+(?:keep|do|that)\b|\bkeep\s+doing\s+(?:it|this|that)\b"
@@ -129,12 +129,12 @@ KINDS: List[Tuple[str, "re.Pattern", bool, str, str, str]] = [
     ("confirm", CONFIRM, False, "the user approved how you did it", "feedback", "personal"),
 ]
 # The agent's reply claims a memory was saved («💾 Запомнил: …»).
-CLAIM = re.compile(r"💾\s*(?:\*\*)?(?:запомнил|запомнила|remembered|saved)|(?:^|[\n.!,:—-]\s*)(?:я\s+)?(?:это\s+|всё\s+|все\s+)?(?:запомнил[аи]?|"
+CLAIM = compat.lazy_re(r"💾\s*(?:\*\*)?(?:запомнил|запомнила|remembered|saved)|(?:^|[\n.!,:—-]\s*)(?:я\s+)?(?:это\s+|всё\s+|все\s+)?(?:запомнил[аи]?|"
                    r"сохранил[аи]?\s+(?:это\s+)?в\s+памят\w*|добавил[аи]?\s+в\s+памят\w*|записал[аи]?\s+в\s+памят\w*)\b"
                    r"|\bI(?:'ve|\s+have)\s+(?:saved|noted)\s+(?:this|it|that)\s+(?:to|in)\s+(?:my\s+)?memory\b", re.I)
-MEMORY_TOPIC = re.compile(r"запомн|(?:сохран|запис|занес|добав)\w*\s+(?:это\s+|их\s+|его\s+|её\s+|ее\s+)?в\s+(?:мою\s+|свою\s+|вашу\s+)?"
+MEMORY_TOPIC = compat.lazy_re(r"запомн|(?:сохран|запис|занес|добав)\w*\s+(?:это\s+|их\s+|его\s+|её\s+|ее\s+)?в\s+(?:мою\s+|свою\s+|вашу\s+)?"
                           r"памят|\bremember\b|\bsave\s+(?:it|this|that)\s+(?:to|in)\s+(?:your\s+|my\s+)?memory\b", re.I)
-OFFER = re.compile(r"\?|\b(мож(но|ете|ем)|могу|предлага|хотите|нужно\s+ли|стоит\s+ли|could|can|shall|should|want\s+me\s+to)\b", re.I)
+OFFER = compat.lazy_re(r"\?|\b(мож(но|ете|ем)|могу|предлага|хотите|нужно\s+ли|стоит\s+ли|could|can|shall|should|want\s+me\s+to)\b", re.I)
 
 
 def _plain(text: str) -> str:
@@ -249,7 +249,7 @@ def message(payload: dict, st: Optional[dict]) -> Optional[str]:
 
 
 # Loanwords that also appear in English (paths, commands), and the verb prefixes in front of them («задеплой»).
-PREFIX = re.compile(r"^(пере|раз|рас|при|под|над|без|авто|за|по|вы|на|до|от|об|из|ис|про)(?=[а-яё]{3})")
+PREFIX = compat.lazy_re(r"^(пере|раз|рас|при|под|над|без|авто|за|по|вы|на|до|от|об|из|ис|про)(?=[а-яё]{3})")
 LOANWORDS = {"депло": "deplo", "выкат": "deplo", "серве": "serve", "комми": "commi", "пуш": "push", "пушь": "push",
              "релиз": "relea", "билд": "build", "сборк": "build", "докер": "docke", "тест": "test", "тесты": "test",
              "тесто": "test", "конфи": "confi", "скрип": "scrip", "логи": "logs", "логов": "logs", "панел": "panel",

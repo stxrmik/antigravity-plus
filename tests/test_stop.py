@@ -73,6 +73,15 @@ open(task, "w", encoding="utf-8").write(OPEN.replace("Тесты", "Написа
 bg_cont, _ = run({"fullyIdle": False, "continuationActive": True})
 print(f"{'✅' if bg_first and not bg_cont else '❌'} continuationActive suppresses bg repeat    → first {'continue' if bg_first else 'stop'}, cont {'continue' if bg_cont else 'stop'}")
 ok &= bg_first and not bg_cont
+# a new background command in the same user turn (a new task id) and no continuationActive: still once per message —
+# keyed by the tasks' ids it came back with every new command (96 times in 17 real conversations, 67 of them idle)
+with open(tp, "a", encoding="utf-8") as f:
+    f.write(json.dumps({"step_index": 4, "type": "GENERIC", "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "content": f"Tool is running as a background task with task id: {cid}/task-2\nTask Description: npm run build\n"}) + "\n")
+    f.write(json.dumps({"step_index": 5, "type": "PLANNER_RESPONSE", "content": "Жду сборку."}) + "\n")
+bg_new_id, _ = run({"fullyIdle": False})
+print(f"{'✅' if not bg_new_id else '❌'} a new background task in the same turn: no 2nd reminder → {'continue' if bg_new_id else 'stop'}")
+ok &= not bg_new_id
 
 DELEG_ONLY = ("## Задача\n- [x] Каркас\n- [ ] Аудит: worker\n- [ ] Сборка (в фоне)\n"
               "- [ ] Парсер — swarm\n- [ ] Прогон (background)\n")

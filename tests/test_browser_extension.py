@@ -316,7 +316,8 @@ cdp_src = read_text(os.path.join(EXT, "cdp.js"))
 page_src = read_text(os.path.join(EXT, "page.js"))
 
 check("hidden-window DOM fallback and trusted click probe are wired",
-      "getVisibilityState" in cdp_src and "document.visibilityState" in cdp_src
+      "let hidden = !tab.active;" in bg_src and 'win.state === "minimized"' in bg_src
+      and "getVisibilityState" not in bg_src + cdp_src  # focus emulation makes every attached page say "visible"
       and "armClickProbe" in bg_src and "awaitClickProbe" in bg_src
       and "DOM_FALLBACK_NOTE" in bg_src and 'input: "dom"' in bg_src and 'input: "cdp"' in bg_src
       and all(fn in page_src for fn in ("export function domClick", "export function domType", "export function domKey", "export function domHover", "export function domScroll")),

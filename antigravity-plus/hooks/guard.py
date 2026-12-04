@@ -57,7 +57,6 @@ Stdlib only, Python 3.8+.
 """
 from __future__ import annotations
 
-import ast
 import datetime as dt
 import functools
 import json
@@ -75,30 +74,19 @@ import compat
 import conversation as conv
 import coord
 
-try:
-    import facts
-except Exception:  # the fake-check rule is optional; the guard must work without it
-    facts = None
-try:
-    import gitcheck
-except Exception:  # optional like facts: git commands that would hang the agent
-    gitcheck = None
-try:
-    import speed
-except Exception:  # optional: sandbox bypass overwrite
-    speed = None
-try:
-    import orchestrator
-except Exception:  # optional: exit_plan_mode checks
-    orchestrator = None
+# Imported on first use (compat.LazyModule): the guard is a new process before every tool call, and a read_file or an
+# edit needs none of these — importing them all (their regexes, ast) was most of its ~120 ms. Each is optional: a
+# missing one is false, and its rule is skipped.
+ast = compat.LazyModule("ast")  # read-only `ssh … python3` scripts
+facts = compat.LazyModule("facts")  # the fake-check rule (`echo "tests passed"`)
+gitcheck = compat.LazyModule("gitcheck")  # git commands that would hang the agent
+speed = compat.LazyModule("speed")  # sandbox bypass overwrite
+orchestrator = compat.LazyModule("orchestrator")  # exit_plan_mode checks
 procs = None  # hooks/procs.py, the resource limits on agents' commands: imported only when one is on (load_procs)
 
 PLUGIN = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.join(PLUGIN, "skills", "memory", "scripts"))
-try:
-    import memory as memstore
-except Exception:  # memory is optional; the guard must work without it
-    memstore = None
+memstore = compat.LazyModule("memory")  # optional, like the ones above
 
 LOG = os.path.expanduser("~/.gemini/antigravity-plus/guard.log")
 PASS = {"decision": "allow"}  # = delegate to Antigravity's default permission policy
@@ -203,7 +191,7 @@ SEGMENT_RULES: List[Tuple[str, "re.Pattern[str]", str]] = [
 ]
 # The usage panel's routes that change something (sidecars/usage/server.mjs): a plugin setting, a running LSP daemon.
 # Only these two, so a project's own `localhost:3000/api/settings` is not taken for the panel.
-SIDECAR_API = re.compile(r"(?:localhost\.?|0\.0\.0\.0|127(?:\.\d+){1,3}|\[::1?\]|::1):\d+/+api/+(?:toggle|lsp/+stop)\b", I)
+SIDECAR_API = compat.lazy_re(r"(?:localhost\.?|0\.0\.0\.0|127(?:\.\d+){1,3}|\[::1?\]|::1):\d+/+api/+(?:toggle|lsp/+stop)\b", I)
 SIDECAR_API_REASON = "команда обращается к управляющему API боковой панели Antigravity Plus (настройки или LSP)."
 # The language server's control plane, protected by verb rather than by a list of names (the 2.35.1 server has some 40
 # of them, and new ones come with every release): every Set*, Update*, Install*, Uninstall*, Toggle*, Revoke*, Grant*,
@@ -211,7 +199,7 @@ SIDECAR_API_REASON = "команда обращается к управляющ�
 # files, plugins and every Delete* but the one that removes a conversation (CONVERSATION_DELETE_API). The Get*, List*,
 # Retrieve*, WaitFor*, Stream*, ManageSidecar, CancelCascadeInvocation and SendUserCascadeMessage an agent uses stay
 # free. Method names are case-sensitive on the wire, so the verb is matched as written (`Set` + a capital: not `Setup`).
-LS_CONTROL_API = re.compile(
+LS_CONTROL_API = compat.lazy_re(
     r"LanguageServerService/+(?-i:(?:(?:Set|Update|Install|Uninstall|Toggle|Revoke|Grant|Disconnect|Reset)(?:[A-Z]\w*)?"
     r"|HandleCascadeUserInteraction|CreateCustomizationFile|Delete(?!CascadeTrajectory\b)(?:[A-Z]\w*)?"
     # 2.35.2's other methods that change what the agent may do, by name (a verb like Send*/Create*/Start* would take
@@ -223,10 +211,10 @@ LS_CONTROL_API = re.compile(
 )
 LS_CONTROL_REASON = ("команда меняет настройки Antigravity через API языкового сервера: разрешения, плагины, MCP-серверы, "
                      "флаги, ответ на запрос разрешения — или удаляет его данные.")
-CONVERSATION_DELETE_API = re.compile(r"(?:ConversationService/+DeleteConversation|LanguageServerService/+DeleteCascadeTrajectory)\b", I)
+CONVERSATION_DELETE_API = compat.lazy_re(r"(?:ConversationService/+DeleteConversation|LanguageServerService/+DeleteCascadeTrajectory)\b", I)
 # The same removal by the Conversation Management API's REST route (2.35: `DELETE /v1/conversations/{id}`)
-CONVERSATION_DELETE_REST = re.compile(r"/v1/+conversations/+[\w-]")
-HTTP_DELETE = re.compile(r"\bdelete\b", I)  # -X DELETE, -X delete, method: "delete", requests.delete(…)
+CONVERSATION_DELETE_REST = compat.lazy_re(r"/v1/+conversations/+[\w-]")
+HTTP_DELETE = compat.lazy_re(r"\bdelete\b", I)  # -X DELETE, -X delete, method: "delete", requests.delete(…)
 CONVERSATION_DELETE_REASON = ("команда безвозвратно удаляет разговор Antigravity и всю его историю "
                               "(`DeleteConversation` / `DeleteCascadeTrajectory`).")
 API_GLOB_REASON = ("в адресе столько шаблонов {a,b} и [a-z], что guard не может проверить, к какому методу API "
@@ -411,9 +399,9 @@ def agy_runs(seg: str) -> bool:
 # A message that switches Bypass Mode / full access on (only the user's own message may): sent to a conversation by
 # `agentapi new-conversation|send-message` or by the language server's CreateConversation / SendUserCascadeMessage /
 # StartCascade. Words after the call (its body), or — for the API routes — before it (`curl -d '…' <url>`).
-SWITCH_WORDS = re.compile(r"/bypass\b|\bbypass\b|байпас|полн\w*\s+доступ|full[\s-]*access", I)
-SWITCH_AGENTAPI = re.compile(r"\bagentapi\b[^\n]{0,4000}?\b(?:new-conversation|send-message)\b", I)
-SWITCH_API = re.compile(r"(?:ConversationService/+CreateConversation|LanguageServerService/+(?:SendUserCascadeMessage|StartCascade"
+SWITCH_WORDS = compat.lazy_re(r"/bypass\b|\bbypass\b|байпас|полн\w*\s+доступ|full[\s-]*access", I)
+SWITCH_AGENTAPI = compat.lazy_re(r"\bagentapi\b[^\n]{0,4000}?\b(?:new-conversation|send-message)\b", I)
+SWITCH_API = compat.lazy_re(r"(?:ConversationService/+CreateConversation|LanguageServerService/+(?:SendUserCascadeMessage|StartCascade"
                         r"|SendAgentMessage|SendAllQueuedMessages|SendActionToChatPanel))\b", I)
 
 
@@ -432,22 +420,22 @@ def switch_hit(text: str) -> bool:
     return bool(word and last and word.start() < last.start())
 
 
-_ANSI_C = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
-_ANSI_ESC = re.compile(r"\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|.)", re.S)
+_ANSI_C = compat.lazy_re(r"\$'((?:[^'\\]|\\.)*)'", re.S)
+_ANSI_ESC = compat.lazy_re(r"\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|.)", re.S)
 _ANSI_ONE = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "v": "\v",
              "\\": "\\", "'": "'", '"': '"', "?": "?"}
-_ASSIGN = re.compile(r"(?:^|(?<=[\s;&|(]))(?:(?:export|declare|local|readonly|typeset)\s+(?:-\w+\s+)*)?([A-Za-z_]\w*)="
+_ASSIGN = compat.lazy_re(r"(?:^|(?<=[\s;&|(]))(?:(?:export|declare|local|readonly|typeset)\s+(?:-\w+\s+)*)?([A-Za-z_]\w*)="
                      r"((?:\"(?:\\.|[^\"\\])*\"|'[^']*'|\\.|[^\s;&|'\"\\])*)", re.S)
-_VAR = re.compile(r"\$(?:\{(\w+)(?::?[-=]([^{}]*))?\}|(\w+))")
-_PCT = re.compile(r"%([0-9A-Fa-f]{2})")
-_DOT = re.compile(r"/\.(?=/|$|\s)")
-_DOTDOT = re.compile(r"/[^/\s]+/\.\.(?=/|$|\s)")
-_GROUP = re.compile(r"\{([^{}]*)\}|\[([^\[\]]*)\]")
+_VAR = compat.lazy_re(r"\$(?:\{(\w+)(?::?[-=]([^{}]*))?\}|(\w+))")
+_PCT = compat.lazy_re(r"%([0-9A-Fa-f]{2})")
+_DOT = compat.lazy_re(r"/\.(?=/|$|\s)")
+_DOTDOT = compat.lazy_re(r"/[^/\s]+/\.\.(?=/|$|\s)")
+_GROUP = compat.lazy_re(r"\{([^{}]*)\}|\[([^\[\]]*)\]")
 VARS_MAX = 64        # NAME=value assignments of one command line that are remembered
 GLOB_WORDS = 16      # words with {a,b} / [a-c] groups that are expanded
 GLOB_VARIANTS = 256  # expansions of all of them together (more: the command is asked about, if it is an address)
 # A word that names a server: a scheme, a local host, an IP, a port or an API path (curl's default scheme needs none).
-GLOB_ADDRESS = re.compile(r"://|localhost|\b\d{1,3}(?:\.\d{1,3}){3}\b|\[::|:\d{2,5}(?:/|$)|/api\b|Service/", re.I)
+GLOB_ADDRESS = compat.lazy_re(r"://|localhost|\b\d{1,3}(?:\.\d{1,3}){3}\b|\[::|:\d{2,5}(?:/|$)|/api\b|Service/", re.I)
 
 
 def _ansi_escape(m: "re.Match[str]") -> str:
@@ -595,7 +583,7 @@ GLAB_TEXT_OPTIONS = {"--description", "-d", "-N"}
 # git options and subcommands that hand text to a program (`git -c alias.x='!cmd'`, `rebase --exec cmd`, `bisect run cmd`,
 # `config core.sshCommand cmd`, `clone --upload-pack cmd`, `filter-branch --tree-filter cmd`): git is no text-only
 # program there. Any `NAME=value` before git (GIT_SSH_COMMAND, GIT_CONFIG_VALUE_0, PAGER, …) counts too.
-GIT_EXEC_OPT = re.compile(r"^(?:-c|-x|-u|--config-env|--exec|--exec-path|--upload-pack|--receive-pack|--ssh-command"
+GIT_EXEC_OPT = compat.lazy_re(r"^(?:-c|-x|-u|--config-env|--exec|--exec-path|--upload-pack|--receive-pack|--ssh-command"
                           r"|--[\w-]*-filter)(?:=.*)?$", re.S)
 GIT_EXEC_SUB = {"config", "bisect", "filter-branch", "submodule", "for-each-repo", "difftool", "mergetool", "alias"}
 
@@ -641,7 +629,7 @@ def api_view(seg: str) -> str:
 # SQL is checked only when a DB client is the program being run (so `rg "DROP TABLE"` stays quiet).
 SQL_PROGRAMS = {"psql", "mysql", "mariadb", "sqlite3", "sqlcmd", "clickhouse", "clickhouse-client", "cockroach",
                 "mongo", "mongosh", "duckdb", "bq", "turso", "wrangler", "prisma", "supabase"}
-SQL_DESTRUCTIVE = re.compile(r"\b(drop\s+(table|database|schema|view|index)|truncate\s+(table\s+)?[\w.\"`]+)|\bdelete\s+from\s+[\w.\"`]+\s*(;|$|\"|')|\.dropDatabase\(|\bdb\.\w+\.drop\(", I)
+SQL_DESTRUCTIVE = compat.lazy_re(r"\b(drop\s+(table|database|schema|view|index)|truncate\s+(table\s+)?[\w.\"`]+)|\bdelete\s+from\s+[\w.\"`]+\s*(;|$|\"|')|\.dropDatabase\(|\bdb\.\w+\.drop\(", I)
 
 # Rules for the whole command line (they span pipes). `curl … | sh` itself is pipe_runs_download(): only a program
 # that runs what it reads (`sh`, `bash -s`, `python3 -`) counts — `| python3 -c '…'` or `| jq` just reads data.
@@ -680,7 +668,7 @@ LOCAL_RULES = {"system-files", "protected-file", "sudo", "run-as-admin", "autost
 # `python3 "<skill_dir>/scripts/settings.py" plugin protect-secrets "off"` is the form SKILL.md suggests, and emptied
 # quotes hid it from them up to 0.28.1. Other quoted text stays data for them too (a commit message about it).
 OWN_SETTINGS_RULES = {"protection-off", "agent-tools", "agent-limits", "browser-lan", "agent-settings"}
-OWN_QUOTED = re.compile(r"""(["'])([^"'\n]*?\b(?:settings|memory|browser|cli_mcp)\.py|[\w.:-]+)\1""")
+OWN_QUOTED = compat.lazy_re(r"""(["'])([^"'\n]*?\b(?:settings|memory|browser|cli_mcp)\.py|[\w.:-]+)\1""")
 
 # Programs whose arguments are just text (a commit message or a search pattern can mention `rm -rf /`).
 TEXT_PROGRAMS = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "ack", "git-grep", ":", "true", "test", "["}
@@ -690,22 +678,22 @@ SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "ssh", "eval", "xargs", "s
           "powershell", "powershell.exe", "pwsh", "pwsh.exe", "cmd", "cmd.exe", "iex", "invoke-expression"}
 # When the command hands text to another interpreter, quoted text is code, not data (`env -S '…'` splits its string
 # into a command line of its own).
-INTERPRETER = re.compile(r"\b((ba|z|da|k)?sh|fish)\s+(-\w+\s+)*-c\b|\beval\b|\bxargs\b|\bssh\b|\bwatch\b|\bdocker\s+(exec|run)\b|\bkubectl\s+exec\b"
+INTERPRETER = compat.lazy_re(r"\b((ba|z|da|k)?sh|fish)\s+(-\w+\s+)*-c\b|\beval\b|\bxargs\b|\bssh\b|\bwatch\b|\bdocker\s+(exec|run)\b|\bkubectl\s+exec\b"
                          r"|\b(powershell|pwsh)(\.exe)?\s+(-\w+\s+)*-c(ommand)?\b|\bcmd(\.exe)?\s+/[ck]\b|\b(iex|invoke-expression)\b"
                          r"|\benv(\s+(-\w+|\w+=\S*))*\s+(-[iv0]*S|--split-string)", I)
-QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
-HEREDOC = re.compile(r"<<-?\s*\\?(['\"]?)([A-Za-z_][\w-]*)\1([^\n]*)\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", re.S)  # <<EOF <<'EOF' <<\EOF
+QUOTED = compat.lazy_re(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+HEREDOC = compat.lazy_re(r"<<-?\s*\\?(['\"]?)([A-Za-z_][\w-]*)\1([^\n]*)\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", re.S)  # <<EOF <<'EOF' <<\EOF
 
 DANGEROUS_RM_TARGETS = {"/", "/*", "~", "~/", "~/*", "..", "../", "../*",
                         "$HOME", "${HOME}", "$HOME/", "${HOME}/", "$HOME/*", "${HOME}/*", "/Users", "/home"}
 FOLDER_RM_TARGETS = {".", "./", "./*", "*", ".*"}  # the current folder — the project, not the system
-TOP_LEVEL = re.compile(r"^/(Applications|Library|System|Users|Volumes|bin|cores|dev|etc|home|opt|private|sbin|tmp|usr|var"
+TOP_LEVEL = compat.lazy_re(r"^/(Applications|Library|System|Users|Volumes|bin|cores|dev|etc|home|opt|private|sbin|tmp|usr|var"
                        r"|usr/local|opt/homebrew)/?\*?$")
-VAR_ROOT = re.compile(r"^\$\{?\w+\}?/")  # "$DIR/…" — deletes from / when the variable is empty
-VAR_REF = re.compile(r"^\$\{?([A-Za-z_]\w*)\}?(?=/|$)")
+VAR_ROOT = compat.lazy_re(r"^\$\{?\w+\}?/")  # "$DIR/…" — deletes from / when the variable is empty
+VAR_REF = compat.lazy_re(r"^\$\{?([A-Za-z_]\w*)\}?(?=/|$)")
 
-GIT_INTERNALS = re.compile(r"(^|/)\.git/(?!COMMIT_EDITMSG$)")
-PROTECTED_FILE = re.compile(
+GIT_INTERNALS = compat.lazy_re(r"(^|/)\.git/(?!COMMIT_EDITMSG$)")
+PROTECTED_FILE = compat.lazy_re(
     r"(^|/)\.(zshrc|zprofile|zshenv|bashrc|bash_profile|profile)$"
     r"|/\.ssh/(?!(config|known_hosts)$)|/Library/LaunchAgents/|/Library/LaunchDaemons/|^/etc/|^/private/etc/"
     r"|/\.config/(autostart|systemd/user)/|(^|/)(Microsoft\.PowerShell_|Microsoft\.VSCode_)?profile\.ps1$"
@@ -713,20 +701,20 @@ PROTECTED_FILE = re.compile(
 # What decides what the agent may do: Antigravity's settings and projects (permission grants), MCP servers,
 # installed plugins (this guard among them), Antigravity Plus's settings (full access, Bypass Mode, secret protection)
 # and the script whose «ask|tell» the guard approves for Claude Code's delegated agents.
-AGENT_CONTROL = re.compile(r"/\.gemini/config/(config\.json|mcp_config\.json|hooks\.json$|projects/|plugins/)"
+AGENT_CONTROL = compat.lazy_re(r"/\.gemini/config/(config\.json|mcp_config\.json|hooks\.json$|projects/|plugins/)"
                            r"|/\.gemini/(?:antigravity(?:-cli|-ide)?|config)/settings\.json$"
                            r"|/\.gemini/antigravity(?:-cli|-ide)?/mcp_config\.json$"
                            r"|/\.gemini/antigravity-plus/(?:settings|lsp)\.json$"
                            r"|/\.gemini/antigravity-plus/browser(?:/|$)"
                            r"|/\.claude/skills/antigravity/")
-AGENT_CONTROL_DIR = re.compile(r"/\.gemini(/config(/(projects|plugins)(/antigravity-plus)?)?|/antigravity(?:-cli|-ide)?|/antigravity-plus)?/?$"
+AGENT_CONTROL_DIR = compat.lazy_re(r"/\.gemini(/config(/(projects|plugins)(/antigravity-plus)?)?|/antigravity(?:-cli|-ide)?|/antigravity-plus)?/?$"
                                r"|/\.claude/skills/antigravity/?$")  # a whole folder of them (rm -rf, mv, chmod -R)
 # Antigravity's own sidecars (`<configDir>/sidecars/<id>/sidecar.json`; jetski = an older path in its docs): a command it
 # starts by itself, or a `"builtin": "schedule"` automation that starts agent conversations on a cron schedule.
-SCHEDULED_SIDECAR = re.compile(r"/\.gemini/(?:config|jetski)/sidecars(?:/|$)", I)
+SCHEDULED_SIDECAR = compat.lazy_re(r"/\.gemini/(?:config|jetski)/sidecars(?:/|$)", I)
 # Folders of the operating system itself. Not the user's ~/Library, not /usr/local or /opt (Homebrew), not the temp
 # folders (/tmp, /var/folders, /var/tmp) or /dev/null.
-SYSTEM_DIR = re.compile(
+SYSTEM_DIR = compat.lazy_re(
     r"^/(System|bin|sbin|etc|Library|boot|proc|sys|lib|lib32|lib64|libx32|root|cores|usr(?!/local(/|$))|private/etc"
     r"|var(?!/(folders|tmp)(/|$))|private/var(?!/(folders|tmp)(/|$))"
     r"|dev(?!/(null|zero|random|urandom|stdin|stdout|stderr|tty)$|/fd/))(/|$)"
@@ -735,7 +723,7 @@ WIN_ENV = [(re.compile(r"^(\$env:(windir|systemroot)|%(windir|systemroot)%)", re
            (re.compile(r"^(\$\{env:programfiles\(x86\)\}|%programfiles\(x86\)%)", re.I), "C:/Program Files (x86)"),
            (re.compile(r"^(\$env:programfiles|%programfiles%)", re.I), "C:/Program Files"),
            (re.compile(r"^(\$env:programdata|%programdata%)", re.I), "C:/ProgramData")]
-HOME_REF = re.compile(r"^(~|\$\{?HOME\}?|\$env:userprofile|%userprofile%|\$home)(?=/|$)", re.I)
+HOME_REF = compat.lazy_re(r"^(~|\$\{?HOME\}?|\$env:userprofile|%userprofile%|\$home)(?=/|$)", re.I)
 HOME = compat.slashes(os.path.expanduser("~"))
 # Programs and the arguments they change: every path (rm, mv, chmod, tee…), only the destination (cp, ln, install,
 # rsync), or the files they edit in place (sed -i, perl -i).
@@ -747,7 +735,7 @@ CHANGES_ALL = {"rm", "grm", "rmdir", "unlink", "srm", "shred", "truncate", "touc
 CHANGES_DEST = {"cp", "gcp", "install", "ginstall", "ln", "gln", "rsync", "ditto", "copy-item", "cpi", "copy", "xcopy",
                 "xcopy.exe", "robocopy", "robocopy.exe"}
 RECURSIVE_OWNERS = {"chmod", "chown", "chgrp", "chflags", "setfacl"}  # -R on / or ~ changes the whole system or home
-REDIRECT_TARGET = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|(?<![<>&\d])(?:\d|&)?>{1,2}\|?\s*('[^']*'|"(?:\\.|[^"\\])*"|[^\s;|&<>()'"]+)""")
+REDIRECT_TARGET = compat.lazy_re(r"""'[^']*'|"(?:\\.|[^"\\])*"|(?<![<>&\d])(?:\d|&)?>{1,2}\|?\s*('[^']*'|"(?:\\.|[^"\\])*"|[^\s;|&<>()'"]+)""")
 # An Antigravity conversation started or messaged from the terminal with words that switch Bypass Mode or full access
 # on: only the user's own message may do that (hooks/conversation.py).
 SELF_SWITCH_REASON = ("команда пишет в разговор Antigravity сообщение, которое включает Bypass Mode или полный доступ: "
@@ -873,13 +861,13 @@ def split_unquoted(cmd: str) -> List[str]:
 # the command after them is judged as if it stood alone — `if true; then rm -rf ~/; fi` like `rm -rf ~/`,
 # `while true; do shutdown -h now; done` like `shutdown -h now`. A word only counts as one at the start of a segment
 # and followed by a space, a separator or the end (`done=1`, `docker`, `ifconfig` and `find` are no keywords).
-_LEAD = re.compile(r"(?:(?:then|do|else|elif|if|while|until|!)(?=[\s;&|()]|$)|\{(?=\s|$)|\()\s*")
-_CLOSE = re.compile(r"(?:fi|done|esac|\}|\))(?=[\s;&|<>)]|$)\s*")
-_FUNC = re.compile(r"(?:function\s+[\w.:@+-]+(?:\s*\(\s*\))?|[\w.:@+-]+\s*\(\s*\))\s*(?:[{(](?=\s|$)\s*)?")
-_CASE = re.compile(r"case\s+(?:\"[^\"]*\"|'[^']*'|\S+)\s+in(?=\s|$)\s*")
+_LEAD = compat.lazy_re(r"(?:(?:then|do|else|elif|if|while|until|!)(?=[\s;&|()]|$)|\{(?=\s|$)|\()\s*")
+_CLOSE = compat.lazy_re(r"(?:fi|done|esac|\}|\))(?=[\s;&|<>)]|$)\s*")
+_FUNC = compat.lazy_re(r"(?:function\s+[\w.:@+-]+(?:\s*\(\s*\))?|[\w.:@+-]+\s*\(\s*\))\s*(?:[{(](?=\s|$)\s*)?")
+_CASE = compat.lazy_re(r"case\s+(?:\"[^\"]*\"|'[^']*'|\S+)\s+in(?=\s|$)\s*")
 _WORD = r"(?:\"[^\"]*\"|'[^']*'|[^\s()|;&<>\"'])+"
-_PATTERN = re.compile(rf"\(?\s*{_WORD}(?:\s*\|\s*{_WORD})*\s*\)\s*")  # a case branch: `x)`, `*)`, `a|b)`, `(x)`
-_LOOP = re.compile(r"(?:for|select)\s+([A-Za-z_]\w*)(?:\s+in(?=\s|$)(.*))?$", re.S)
+_PATTERN = compat.lazy_re(rf"\(?\s*{_WORD}(?:\s*\|\s*{_WORD})*\s*\)\s*")  # a case branch: `x)`, `*)`, `a|b)`, `(x)`
+_LOOP = compat.lazy_re(r"(?:for|select)\s+([A-Za-z_]\w*)(?:\s+in(?=\s|$)(.*))?$", re.S)
 LOOP_WORDS = 16      # words of one for-loop its body is checked with
 LOOP_SEGMENTS = 64   # copies of one simple command, over all the loops around it
 
@@ -1041,7 +1029,7 @@ def heredoc_owner(before: str, rest: str) -> str:
 # A delegated agent talking to Claude Code (claude-code/skills/antigravity/scripts/delegate.py ask|tell, the commands
 # the brief gives it): they only print a line for Claude Code, so they never need the user's approval.
 CLAUDE_TALK = os.path.join(os.path.expanduser("~"), ".claude", "skills", "antigravity", "scripts", "delegate.py")
-PYTHON_EXE = re.compile(r"^(?:.*/)?(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?$", re.I)
+PYTHON_EXE = compat.lazy_re(r"^(?:.*/)?(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?$", re.I)
 PYTHON_FLAGS = {"-3", "-I", "-u", "-B", "-E", "-s", "-X", "utf8"}
 
 
@@ -1073,7 +1061,7 @@ def talks_to_claude(cmd: str) -> bool:
 
 
 ENV_VAL_FLAGS = {"-u", "--unset", "-C", "--chdir"}
-ENV_SPLIT = re.compile(r"^(?:-[iv0]*S|--split-string(?==|$))=?(.*)$", re.S)  # env -S 'cmd args', -S'…', --split-string=…
+ENV_SPLIT = compat.lazy_re(r"^(?:-[iv0]*S|--split-string(?==|$))=?(.*)$", re.S)  # env -S 'cmd args', -S'…', --split-string=…
 
 
 def strip_prefixes(tokens: List[str]) -> List[str]:
@@ -1296,7 +1284,7 @@ def check_find(segment: str, known: Optional[Dict[str, str]] = None) -> Optional
     return wipe_verdict("find {t} " + found[1], found[0], known)
 
 
-UP_ONLY = re.compile(r"^\.\.(/\.\.)*(/\*?)?$")  # `../..`, `../../*`: above the parent folder too
+UP_ONLY = compat.lazy_re(r"^\.\.(/\.\.)*(/\*?)?$")  # `../..`, `../../*`: above the parent folder too
 
 
 def rm_reaches_up(t: str, known: Optional[Dict[str, str]]) -> bool:
@@ -1315,10 +1303,10 @@ def rm_reaches_up(t: str, known: Optional[Dict[str, str]]) -> bool:
 
 
 WIN_RM = {"remove-item", "ri", "rm", "del", "erase", "rd", "rmdir", "rmdir.exe"}
-WIN_BROAD = re.compile(r"^([a-z]:)?[\\/]?\*?$|^[a-z]:[\\/](users|windows|program files( \(x86\))?)[\\/]?\*?$"
+WIN_BROAD = compat.lazy_re(r"^([a-z]:)?[\\/]?\*?$|^[a-z]:[\\/](users|windows|program files( \(x86\))?)[\\/]?\*?$"
                        r"|^(~|\$home|\$env:(userprofile|homepath|systemdrive|systemroot)|%userprofile%|%systemdrive%)[\\/]?\*?$"
                        r"|^\.{1,2}[\\/]?\*?$", re.I)
-WIN_FOLDER = re.compile(r"^(\.[\\/]?\*?|\*)$")  # the current folder
+WIN_FOLDER = compat.lazy_re(r"^(\.[\\/]?\*?|\*)$")  # the current folder
 
 
 def check_win_rm(segment: str) -> Optional[Tuple[str, str]]:
@@ -1440,7 +1428,7 @@ def pipelines(cmd: str) -> List[List[str]]:
     return [p for p in out if p]
 
 
-DOWNLOADER = re.compile(r"^(curl|wget|fetch|aria2c|http|https|xh)(\.exe)?$", re.I)  # http/https: HTTPie
+DOWNLOADER = compat.lazy_re(r"^(curl|wget|fetch|aria2c|http|https|xh)(\.exe)?$", re.I)  # http/https: HTTPie
 SH_RUNNERS = {"sh", "bash", "zsh", "dash", "ksh", "fish"}
 CODE_RUNNERS = {"python", "node", "ruby", "perl", "php"}
 
@@ -1485,7 +1473,7 @@ def pipe_runs_download(cmd: str) -> bool:
 
 
 SQL_REASON = "SQL-команда удаляет таблицы или данные (DROP/TRUNCATE/DELETE без WHERE)."
-SQL_IN_EXEC = re.compile(r"\b(psql|mysql|mariadb|sqlite3|mongosh?|clickhouse-client)\b")
+SQL_IN_EXEC = compat.lazy_re(r"\b(psql|mysql|mariadb|sqlite3|mongosh?|clickhouse-client)\b")
 
 
 def _substitutions(s: str) -> List[str]:
@@ -1606,7 +1594,7 @@ def runs_elsewhere(seg: str) -> bool:
     return prog in CONTAINER_CLIS and _exec_at(tokens, 0, prog) is not None
 
 
-ELSEWHERE_HINT = re.compile(r"ssh|docker|podman|kubectl", I)  # every program runs_elsewhere knows has one in its name
+ELSEWHERE_HINT = compat.lazy_re(r"ssh|docker|podman|kubectl", I)  # every program runs_elsewhere knows has one in its name
 # Options of `exec` that take a value: docker/podman/compose (`-e`, `-u`, `-w`), kubectl (`-c`, `-f`, `-n`, `-s`, `-v`).
 EXEC_VALUE_OPTS = {"--env", "--env-file", "--user", "--workdir", "--detach-keys", "--index", "--preserve-fd",
                    "--preserve-fds", "--cidfile", "--container", "--filename", "--pod-running-timeout", "--namespace",
@@ -1856,7 +1844,7 @@ def analyze_command(cmd: str, depth: int = 0, system_only: bool = False,
 
 
 # ── restrictions the user set in this conversation ("не пушь", "don't commit") ──
-PUSH_RULE = re.compile(
+PUSH_RULE = compat.lazy_re(
     r"\bgit\b.*\bpush\b|\b(docker|podman|buildah)\s+push\b|\b(scp|sftp)\s|\brsync\b.*\s[\w.@-]+:\S*"
     r"|\b(fly(ctl)?|netlify|firebase|railway|wrangler|serverless|sls|eb|amplify|vercel|surge)\s+(deploy|publish|up)\b"
     r"|\bvercel\b.*\s--prod\b|\bkubectl\s+(apply|create|replace|patch|rollout|set|scale|edit|delete)\b"
@@ -1864,8 +1852,8 @@ PUSH_RULE = re.compile(
     r"|\bansible(-playbook)?\s|\bgcloud\b.*\bdeploy\b|\baws\s+s3\s+(cp|sync|mv)\b.*\ss3://"
     r"|\bgh\s+(pr\s+(create|merge)|release\s+create|workflow\s+run)\b|\b(npm|pnpm|yarn|bun|cargo|poetry|gem|twine)\s+publish\b"
     r"|\b(make|just|task|npm\s+run|pnpm(\s+run)?|yarn(\s+run)?|bun\s+run)\s+[\w:.-]*(deploy|release|publish|ship)")
-COMMIT_RULE = re.compile(r"\bgit\b.*\bcommit\b")
-DEPLOY_SCRIPT = re.compile(r"deploy|release|publish|rollout|provision", I)
+COMMIT_RULE = compat.lazy_re(r"\bgit\b.*\bcommit\b")
+DEPLOY_SCRIPT = compat.lazy_re(r"deploy|release|publish|rollout|provision", I)
 SCRIPT_RUNNERS = {"sh", "bash", "zsh", "dash", "py", "python", "python3", "node", "ruby", "perl", "deno", "bun", "tsx", "ts-node"}
 SSH_ARG_OPTS = set("BbcDEeFIiJLlmOoPpQRSWw")
 # Remote commands that only look around (anything else over ssh may change the server).
@@ -1885,7 +1873,7 @@ READ_ONLY_SUB = {
     "crontab": {"-l"}, "nginx": {"-t", "-T", "-v", "-V"}, "service": {"status"}, "ufw": {"status"},
 }
 COMPOSE_READ = {"ps", "logs", "config", "images", "top", "version", "ls"}
-REDIRECT = re.compile(r"(?<![0-9&<>])>{1,2}(?!\s*&)(?!\s*/dev/null)")
+REDIRECT = compat.lazy_re(r"(?<![0-9&<>])>{1,2}(?!\s*&)(?!\s*/dev/null)")
 
 
 def ssh_remote(tokens: List[str]) -> Optional[str]:
@@ -1939,16 +1927,16 @@ FORBIDDEN_PY_CALLS = {
     "evalsha", "fcall", "fcall_ro", "config_set", "save", "bgsave", "bgrewriteaof", "shutdown", "slaveof", "replicaof",
     "sendall", "send", "sendto", "sendmsg",
 }
-SQL_PY_MUTATION = re.compile(
+SQL_PY_MUTATION = compat.lazy_re(
     r"\b(INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|DROP\s+(?:TABLE|INDEX|DATABASE|SCHEMA|VIEW|TRIGGER|FUNCTION)"
     r"|ALTER\s+TABLE|CREATE\s+(?:TABLE|INDEX|TRIGGER|FUNCTION)|TRUNCATE|REPLACE\s+INTO|MERGE\s+INTO"
     r"|GRANT|REVOKE|COPY\s+\w+\s+FROM|CALL|VACUUM|ATTACH|DETACH)\b",
     I,
 )
-SAFE_DYNAMIC_SQL_START = re.compile(r"^\s*(?:SELECT|WITH|EXPLAIN|SHOW)\b", I)
-PYTHON_CMD_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)?)?|py)$", re.I)
+SAFE_DYNAMIC_SQL_START = compat.lazy_re(r"^\s*(?:SELECT|WITH|EXPLAIN|SHOW)\b", I)
+PYTHON_CMD_RE = compat.lazy_re(r"^(?:python(?:\d+(?:\.\d+)?)?|py)$", re.I)
 PY_VAL_FLAGS = {"-X", "-W", "-Q", "--check-hash-based-pycs"}
-PY_BOOL_FLAGS = re.compile(r"^-[BbdEIiOPqRsSuvVx3]+$")
+PY_BOOL_FLAGS = compat.lazy_re(r"^-[BbdEIiOPqRsSuvVx3]+$")
 
 
 def _is_const_none(node: ast.AST) -> bool:
@@ -2417,7 +2405,7 @@ SECRET_FILE = checks.SECRET_FILE
 PRINTERS = {"cat", "less", "more", "head", "tail", "bat", "nl", "xxd", "strings", "base64", "od", "hexdump", "pbcopy",
             "tac", "sort", "uniq", "awk", "type", "gc", "get-content", "select-string", "sls", "format-hex", "clip",
             "set-clipboard"}
-SECRET_VAR = re.compile(r"\$(\{|env:)?\w*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY)\w*", I)
+SECRET_VAR = compat.lazy_re(r"\$(\{|env:)?\w*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY)\w*", I)
 ENV_LISTERS = {"gci", "get-childitem", "dir", "ls", "get-item", "gi"}  # PowerShell: `gci env:` lists the environment
 SECRET_HINT = ("Чтобы секрет не попал в разговор (его видят модель и логи), не выводите его. Имена переменных без значений: "
                "`sed 's/=.*/=***/' {f}`; проверить, что значение задано: `grep -c '^KEY=' {f}`; использовать в команде: "
@@ -2428,7 +2416,7 @@ SECRET_HINT = ("Чтобы секрет не попал в разговор (е�
 ENV_DUMPS = (["env"], ["printenv"], ["set"], ["export"], ["export", "-p"], ["declare", "-x"])
 # `${VAR:+word}` and `${VAR+word}` print word only when VAR is set (word may name a variable of its own: `${A:+$B}`),
 # `${#VAR}` prints its length: none of them prints VAR's value.
-VALUE_FREE = re.compile(r"\$\{(?:#\w+|\w+:?\+([^{}]*(?:\{[^{}]*\}[^{}]*)*))\}")
+VALUE_FREE = compat.lazy_re(r"\$\{(?:#\w+|\w+:?\+([^{}]*(?:\{[^{}]*\}[^{}]*)*))\}")
 
 
 def _value_free(seg: str) -> str:
@@ -2673,14 +2661,14 @@ RUNNERS: Dict[str, Set[str]] = {
     "parallel": {"-j", "--jobs", "-S", "--sshlogin", "--delay", "--timeout", "--joblog", "--results", "-a", "--arg-file",
                  "-d", "--delimiter", "-I", "--replace", "--colsep"},
 }
-RUNNER_VALUE = re.compile(r"^[\d.,:x+-]+[smhd]?$", I)  # a runner's own value: `timeout 600`, `taskset 0x3`, `chrt 10`
+RUNNER_VALUE = compat.lazy_re(r"^[\d.,:x+-]+[smhd]?$", I)  # a runner's own value: `timeout 600`, `taskset 0x3`, `chrt 10`
 START_PROCESS = {"start-process", "saps", "start"}  # PowerShell: Start-Process [-FilePath] prog [-ArgumentList] args
 START_VALUE_OPTS = {"-workingdirectory", "-windowstyle", "-verb", "-credential", "-redirectstandardoutput",
                     "-redirectstandarderror", "-redirectstandardinput", "-environment"}
-SHELL_COMMAND_FLAG = re.compile(r"^(?:-[a-zA-Z]*c|/[ck]|-command)$", I)  # bash -c / -lc, cmd /c, powershell -Command
+SHELL_COMMAND_FLAG = compat.lazy_re(r"^(?:-[a-zA-Z]*c|/[ck]|-command)$", I)  # bash -c / -lc, cmd /c, powershell -Command
 # A run that only prints information: `blender --version`, `xcodebuild -list`, `gradlew --stop`. ffmpeg works only on
 # an input (-i), so without one it is never heavy (`ffmpeg -version`, `ffmpeg -h encoder=libx264`).
-INFO_ARGS = re.compile(r"^(?:--?(?:version|help|h|usage|list|showsdks|license|stop|status)|-v|-\?|/\?)$", I)
+INFO_ARGS = compat.lazy_re(r"^(?:--?(?:version|help|h|usage|list|showsdks|license|stop|status)|-v|-\?|/\?)$", I)
 NEEDS_INPUT = {"ffmpeg", "avconv"}
 HEAVY_REASON = ("🛡️ Antigravity Plus: сейчас уже идут тяжёлые процессы агентов — {busy}, а одновременно пользователь "
                 "разрешил не больше {most}. За {wait} с ни один не закончился, поэтому команда с `{prog}` не запущена. "

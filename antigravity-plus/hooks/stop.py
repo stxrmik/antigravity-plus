@@ -66,7 +66,7 @@ UI_CHECK = os.path.join(PLUGIN, "skills", "ui-check", "scripts", "ui_check.py")
 MOBILE = os.path.join(PLUGIN, "skills", "mobile", "scripts", "mobile.py")
 CI_SCRIPT = os.path.join(PLUGIN, "skills", "ci", "scripts", "ci.py")
 # Files that are a mobile screen by themselves, and what marks one in code.
-MOBILE_LAYOUT = re.compile(r"\.(storyboard|xib)$|[/\\]res[/\\](layout|values|drawable|menu|navigation|color|font|anim)"
+MOBILE_LAYOUT = compat.lazy_re(r"\.(storyboard|xib)$|[/\\]res[/\\](layout|values|drawable|menu|navigation|color|font|anim)"
                            r"[\w-]*[/\\][^/\\]+\.xml$", re.I)
 MOBILE_CODE = {".swift": re.compile(r"\bimport\s+(SwiftUI|UIKit)\b"),
                ".kt": re.compile(r"@Composable\b|androidx\.compose\.|\bsetContentView\(|:\s*(\w+\.)?(Fragment|\w*Activity)\("),
@@ -76,37 +76,37 @@ MOBILE_CODE = {".swift": re.compile(r"\bimport\s+(SwiftUI|UIKit)\b"),
 GIT_INIT = os.path.join(PLUGIN, "skills", "git-init", "scripts", "repo_init.py")
 INIT_SKILL = os.path.join(PLUGIN, "skills", "init", "SKILL.md")
 RULE_FILES = ("AGENTS.md", "GEMINI.md", "CLAUDE.md")
-REVIEWERS = re.compile(r"(^|:)(code-reviewer|security-auditor)$")
+REVIEWERS = compat.lazy_re(r"(^|:)(code-reviewer|security-auditor)$")
 REVIEW_SKILLS = ("/skills/review/SKILL.md", "/skills/security-review/SKILL.md")
-STEP = re.compile(r'"step_index":\s*(\d+)')
+STEP = compat.lazy_re(r'"step_index":\s*(\d+)')
 SHOWN = 8                  # open items listed in the reminder
 TAIL = 400_000             # bytes of the transcript searched for the agent's last message
 
-SECTION = re.compile(r"^\s*#{1,6}\s")
-CHECK = re.compile(r"^\s*[-*+]\s+\[(.)\]\s+(.+?)\s*$")
+SECTION = compat.lazy_re(r"^\s*#{1,6}\s")
+CHECK = compat.lazy_re(r"^\s*[-*+]\s+\[(.)\]\s+(.+?)\s*$")
 # Items the agent deliberately left open: blocked, waiting for the user, postponed, optional.
-PARKED = re.compile(r"заблокир|ждёт|ждет|ожидает|отложен|позже|не сейчас|по желанию|опционал|пропущен|"
+PARKED = compat.lazy_re(r"заблокир|ждёт|ждет|ожидает|отложен|позже|не сейчас|по желанию|опционал|пропущен|"
                     r"\b(blocked|waiting|postponed|deferred|later|optional|skipped|on hold)\b", re.I)
 # The agent's last message hands the turn to the user: a question, a request to decide, approve or review.
-WAITING = re.compile(
+WAITING = compat.lazy_re(
     r"\?|подтверд(и|ите)\b|одобр(и|ите)\b|согласу(й|йте)\b|разреш(и|ите)\b|просмотр(и|ите)\b|провер(ь|ьте)\b|"
     r"реш(и|ите)\b|выбер(и|ите)\b|уточн(и|ите)\b|да(й|йте) знать|скаж(и|ите)\b|напиш(и|ите)\b|ответь(те)?\b|"
     r"жду (вашего|твоего|ответа|решения)|нуж(ен|на|но|ны) (ваш|твой|ваше|твоё|ваша|твоя)|"
     r"\blet me know\b|\bplease (confirm|review|approve|check|decide|choose)\b|\bshould i\b|\bdo you want\b|"
     r"\bwould you like\b|\bwhich (one|option)\b", re.I)
 # Project setup the agent does on its own, and phrasing that offers it to the user instead.
-SETUP_TOPIC = re.compile(r"/init\b|/git-init|AGENTS\.md|git[ -]?init|репозитори|\brepositor(y|ies)\b", re.I)
-OFFER = re.compile(r"\b(мож(но|ете)|могу|предлага|рекоменд|стоит|при желании|если (хотите|нужно)|совету|"
+SETUP_TOPIC = compat.lazy_re(r"/init\b|/git-init|AGENTS\.md|git[ -]?init|репозитори|\brepositor(y|ies)\b", re.I)
+OFFER = compat.lazy_re(r"\b(мож(но|ете)|могу|предлага|рекоменд|стоит|при желании|если (хотите|нужно)|совету|"
                    r"could|can|recommend|suggest|want me to)", re.I)
 # A short final message that only announces an action («Инициализирую репозиторий…», «Сейчас запущу тесты»):
 # the agent stopped instead of doing it.
-ANNOUNCE = re.compile(r"^\W*(сейчас|теперь|далее|приступаю|начинаю|запускаю|запущу|инициализирую|создаю|создам|"
+ANNOUNCE = compat.lazy_re(r"^\W*(сейчас|теперь|далее|приступаю|начинаю|запускаю|запущу|инициализирую|создаю|создам|"
                       r"проверяю|проверю|устанавливаю|установлю|выполняю|выполню|делаю|сделаю|займусь|перехожу|"
                       r"let me|i'?ll|i will|now i|starting|running|creating|initializing|next,? i)\b", re.I)
 ANNOUNCE_MAX = 300
 # The last sentence of a longer message that says, in the first person, what the agent is about to do («Исправляем
 # расчёт скидки в calc.py.», «Сейчас внесу правку.»). Seen live after a correct diagnosis: the fix never came.
-ANNOUNCE_LAST = re.compile(
+ANNOUNCE_LAST = compat.lazy_re(
     r"^\W*(?:(?:сейчас|теперь|далее|затем)\s+)?(?:исправля(?:ю|ем)|исправ(?:лю|им)|чин(?:ю|им)|почин(?:ю|им)|вношу|вносим|"
     r"внес(?:у|[её]м)|переделыва(?:ю|ем)|передела(?:ю|ем)|переписыва(?:ю|ем)|перепиш(?:у|ем)|добавля(?:ю|ем)|добав(?:лю|им)|"
     r"обновля(?:ю|ем)|обнов(?:лю|им)|меня(?:ю|ем)|измен(?:ю|им)|заменя(?:ю|ем)|замен(?:ю|им)|приступа(?:ю|ем)|начина(?:ю|ем)|"
@@ -115,18 +115,18 @@ ANNOUNCE_LAST = re.compile(
     r"провер(?:ю|им))\b"
     r"|^\W*(?:let me|i'?ll|i will|i'?m going to|i am going to|now i'?ll|next,? i'?ll)\b", re.I)
 ANNOUNCE_QUOTE = 240
-CONTINUE = re.compile(r"^\W*(продолж|дальше|доделай|давай дальше|go on|continue|keep going|carry on)", re.I)
+CONTINUE = compat.lazy_re(r"^\W*(продолж|дальше|доделай|давай дальше|go on|continue|keep going|carry on)", re.I)
 # A task.md item handed to a subagent: «Найти обработчики — explorer», «… (researcher)», and — only as the item's last
 # words, so «Fix: background color» or «Bug: explorer crashes» stay the agent's own — «…: worker», «… (в фоне)».
 _SUBAGENTS = r"explorer|researcher|worker|code-reviewer|security-auditor|debugger|test-writer|субагент\w*|subagent"
-DELEGATED = re.compile(
+DELEGATED = compat.lazy_re(
     rf"(?:[—–(]|->|→|\s-)\s*(?:antigravity-plus:)?(?:{_SUBAGENTS})\b"
     rf"|(?:[—–(:]|->|→|\s-)\s*(?:in\s+(?:the\s+)?)?(?:antigravity-plus:)?(?:{_SUBAGENTS}|swarm|в\s+фоне|background)\b"
     r"[\s)\]»\"'`.!…]*$",
     re.I,
 )
 # «Жду ответа researcher», «жду результатов от explorer»: waiting for its own subagents, not for the user.
-AGENT_WAIT = re.compile(r"\bжд(у|ём|ем)\s+(ответ\w*|результат\w*|заверш\w*|отч[её]т\w*)(\s+(от|у))?\s+"
+AGENT_WAIT = compat.lazy_re(r"\bжд(у|ём|ем)\s+(ответ\w*|результат\w*|заверш\w*|отч[её]т\w*)(\s+(от|у))?\s+"
                         r"(?!(вас|тебя|ваш\w*|тво\w*)\b)[\w`«»\"'-]+", re.I)
 
 
@@ -289,10 +289,10 @@ def broken_files(payload: dict) -> List[tuple]:
 
 
 # git commands that can stop half way and leave the repository in a rebase, merge, cherry-pick, revert, am or bisect
-GIT_MULTISTEP = re.compile(r"\bgit\b[^|;&\n]*\b(rebase|merge|cherry-pick|revert|am|bisect|pull|stash\s+(pop|apply))\b")
+GIT_MULTISTEP = compat.lazy_re(r"\bgit\b[^|;&\n]*\b(rebase|merge|cherry-pick|revert|am|bisect|pull|stash\s+(pop|apply))\b")
 
 # Commands that check work: tests, builds, linters, or running the changed program itself.
-VERIFY = re.compile(
+VERIFY = compat.lazy_re(
     r"\b(pytest|unittest|tox|nox|mypy|ruff|flake8|pylint|jest|vitest|mocha|playwright|cypress|tsc|eslint|phpunit|rspec|"
     r"xcodebuild|swiftlint|gradlew?|mvn|ctest)\b|\b(npm|pnpm|yarn|bun)\s+(run\s+)?(test|build|lint|check|typecheck|e2e)\b"
     r"|\b(go|cargo)\s+(test|build|vet|check|run)\b|\bswift\s+(test|build|run)\b|\bmake\s+(test|check|build|lint|all)\b"
@@ -302,56 +302,56 @@ VERIFY = re.compile(
     r"|\b(pwsh|powershell)(\.exe)?\b.*\.ps1\b|\bdotnet\s+(test|build|run)\b|\binvoke-pester\b|\b(iwr|irm|invoke-webrequest|invoke-restmethod)\b.*\b(localhost|127\.0\.0\.1)\b"
     r"|\bflutter\s+(test|analyze|build|drive|run)\b|\bdart\s+(test|analyze)\b|\bdetox\s+(test|build)\b|\bmaestro\s+test\b", re.I)
 # Commands that show how a page looks: screenshots in a real browser (a syntax check or curl doesn't).
-LOOK = re.compile(r"ui_check\.py|\b(playwright|cypress|puppeteer|selenium|webdriver|screencapture)\b|--screenshot", re.I)
+LOOK = compat.lazy_re(r"ui_check\.py|\b(playwright|cypress|puppeteer|selenium|webdriver|screencapture)\b|--screenshot", re.I)
 # What a command does for a mobile app. `mobile.py` is this plugin's tool — not a file that merely ends that way.
 MOBILE_TOOL = r"(?<![\w-])mobile\.py[\"']?\s+"
 # …puts a build on a simulator or an emulator: what was changed before it is what will be seen.
-MOBILE_INSTALL = re.compile(MOBILE_TOOL + r"(run|install)\b|\bsimctl\s+install\b|\badb(\.exe)?\b[^|;&]*\sinstall(-multiple)?\s"
+MOBILE_INSTALL = compat.lazy_re(MOBILE_TOOL + r"(run|install)\b|\bsimctl\s+install\b|\badb(\.exe)?\b[^|;&]*\sinstall(-multiple)?\s"
                             r"|\bandroid\s+(run|install)\b|\bflutter\s+(run|install)\b|\b(expo|react-native)\s+run", re.I)
 # …shows it running: a screenshot.
-MOBILE_LOOK = re.compile(MOBILE_TOOL + r"(run|shot)\b|" + MOBILE_TOOL + r"[^|;&]*\s--shot\b|\bsimctl\s+io\s+\S+\s+screenshot\b"
+MOBILE_LOOK = compat.lazy_re(MOBILE_TOOL + r"(run|shot)\b|" + MOBILE_TOOL + r"[^|;&]*\s--shot\b|\bsimctl\s+io\s+\S+\s+screenshot\b"
                          r"|\badb(\.exe)?\b[^|;&]*\bscreencap\b|\bandroid\s+screen\s+capture\b", re.I)
 # …drives its screens in UI tests — Flutter's widget tests included (a JVM unit test or a plain build doesn't; nor
 # does a path with «test» in it).
-MOBILE_TESTS = re.compile(r"\bxcodebuild\b.*\s(test|test-without-building)(\s|$)|\bgradlew?(\.bat)?\b.*\b\w*AndroidTest\b"
+MOBILE_TESTS = compat.lazy_re(r"\bxcodebuild\b.*\s(test|test-without-building)(\s|$)|\bgradlew?(\.bat)?\b.*\b\w*AndroidTest\b"
                           r"|\bflutter\s+(test|drive)\b|\bdetox\s+test\b|\bmaestro\s+test\b", re.I)
-_QUOTED_ARG = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
-_SHELL_WRAP = re.compile(r"\b(?:sh|bash|zsh|dash)\s+-c\b|\bcmd(?:\.exe)?\s+/c\b", re.I)
-CI_PUSH = re.compile(
+_QUOTED_ARG = compat.lazy_re(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+_SHELL_WRAP = compat.lazy_re(r"\b(?:sh|bash|zsh|dash)\s+-c\b|\bcmd(?:\.exe)?\s+/c\b", re.I)
+CI_PUSH = compat.lazy_re(
     r"(?:^|[;&|\n]\s*)(?:(?:cd|pushd)\s+[^;&|\n]+(?:&&|;)\s*)*"
     r"(?:env\s+|-[i0]\s+|-[uC]\s+\S+\s+|[A-Za-z_]\w*=\S*\s+)*"
     r"(?:git(?:\.exe)?\s+(?:-[^\s;|&]+\s+(?:Q\s+)?)*push\b(?!.*\s(?:-n|--dry-run|--delete|-d|--tags)\b)(?!.*\s:[\w./-]+)"
     r"|gh(?:\.exe)?\s+pr\s+create\b|glab(?:\.exe)?\s+mr\s+create\b)", re.I
 )
-CI_WATCH = re.compile(r"(?<![\w-])ci\.py[\"']?\s+watch\b|\bgh\s+(?:run\s+watch|pr\s+checks\b.*--watch)\b"
+CI_WATCH = compat.lazy_re(r"(?<![\w-])ci\.py[\"']?\s+watch\b|\bgh\s+(?:run\s+watch|pr\s+checks\b.*--watch)\b"
                       r"|\bglab\s+ci\s+(?:status\b.*--live|trace)\b", re.I)
-CI_CHECK = re.compile(r"(?<![\w-])ci\.py[\"']?\s+status\b|\bgh\s+(?:run\s+(?:view|list)|pr\s+checks)\b"
+CI_CHECK = compat.lazy_re(r"(?<![\w-])ci\.py[\"']?\s+status\b|\bgh\s+(?:run\s+(?:view|list)|pr\s+checks)\b"
                       r"|\bglab\s+ci\s+(?:status|view|get|list)\b", re.I)
-CI_STILL_RUNNING = re.compile(
+CI_STILL_RUNNING = compat.lazy_re(
     r'⏳\s*CI|"status":\s*"(?:in_progress|queued|pending|waiting|requested)"|\bin_progress\b|\bqueued\b'
     r'|\b[1-9]\d*\s+pending\s+checks?\b|(?:status|state):\s*(?:running|pending)\b', re.I
 )
-CI_NONE_OUT = re.compile(r'ℹ️\s*No CI run|ℹ️\s*CI cannot be queried|\bno (?:runs?|pipelines?) found\b', re.I)
-NO_CI_WAIT = re.compile(
+CI_NONE_OUT = compat.lazy_re(r'ℹ️\s*No CI run|ℹ️\s*CI cannot be queried|\bno (?:runs?|pipelines?) found\b', re.I)
+NO_CI_WAIT = compat.lazy_re(
     r"\bне\s+(?:жди|ждать|отслежива\w*|проверя\w*)\s+(?:ci|пайплайн\w*|экшен\w*|actions?|проверк\w*)"
     r"|\b(?:ci|пайплайн\w*|экшен\w*|actions?)\s+не\s+(?:жди|ждать|отслежива\w*|проверя\w*)"
     r"|\bбез\s+(?:ожидания\s+)?ci\b|\b(?:don'?t|do\s+not|no\s+need\s+to)\s+(?:wait\s+for|watch|track)\s+ci\b", re.I
 )
-CI_WAIT_ITEM = re.compile(
+CI_WAIT_ITEM = compat.lazy_re(
     r"\b(?:дождаться|отследить|проверить|убедиться|ожидание|wait\s+for|watch|track|verify|check)\b.*"
     r"\b(?:ci|actions?|экшен\w*|пайплайн\w*|pipeline|воркфлоу|workflows?|checks?)\b"
     r"|\b(?:ci|github\s+actions?|gitlab\s+ci|pipeline)\b.*\b(?:зелён\w*|прош\w*|ожидан\w*|watch|pass\w*)\b", re.I
 )
 # A task.md item that acts outward (deploy, push, commit, release…): never what the agent should start while its
 # review or tests still run — seen live: told to do «what doesn't depend on them», it deployed before its review came.
-OUTWARD_ITEM = re.compile(
+OUTWARD_ITEM = compat.lazy_re(
     r"/(?:deploy|commit|pr|release)\b|\b(?:за)?депло\w*|\bвыка[тч]\w*|\bрелиз\w*|\bопубликов\w*|\bпубликац\w*"
     r"|\b(?:за)?пуш\w*|\b(?:за)?коммит\w*|\bвлить\b|\bвле[йт]\w*|\bсмерж\w*|\bмерж\w*"
     r"|\b(?:deploy|push|commit|release|publish|merge|roll\s*out|ship)\w*", re.I)
-HELP = re.compile(r"\s(--help|-h)(\s|$)")
-BG_STARTED = re.compile(r"running as a background task with task id:\s*(\S+)")
-BG_FINISHED = re.compile(r'Task id "([^"]+)" finished with result:\s*Command exited with code (-?\d+)')
-BG_CUT = re.compile(r'Task id "([^"]+)" finished with result:\s*The tool.s output was truncated')
+HELP = compat.lazy_re(r"\s(--help|-h)(\s|$)")
+BG_STARTED = compat.lazy_re(r"running as a background task with task id:\s*(\S+)")
+BG_FINISHED = compat.lazy_re(r'Task id "([^"]+)" finished with result:\s*Command exited with code (-?\d+)')
+BG_CUT = compat.lazy_re(r'Task id "([^"]+)" finished with result:\s*The tool.s output was truncated')
 HOT_RELOAD = (".tsx", ".jsx")  # React Native: a saved file reaches the running app by itself
 
 
@@ -671,10 +671,12 @@ def mark_told(st: dict, **kinds: List[str]) -> None:
 
 def waiting_on_background(payload: dict, st: dict, run: List[dict]) -> Optional[str]:
     """The main agent ended its turn while its own subagents or background commands still run. Waiting is fine when
-    everything left needs their results; open task.md items it kept for itself are not."""
+    everything left needs their results; open task.md items it kept for itself are not. Once per user message: keyed
+    by the running tasks' ids it came back with every new background command — on 385 real conversations it fired
+    96 times in 17 of them (up to 23 in one), and 67 of those ended in one more line of text and nothing else."""
     if not st["users"] or not setting("finishTasks"):
         return None
-    if payload.get("continuationActive") and st.get("bg_nudge_turn") == len(st["users"]):
+    if st.get("bg_nudge_turn") == len(st["users"]):
         return None
     items = [(mark, text) for mark, text in task_items(payload, st)
              if not DELEGATED.search(text) and not CI_WAIT_ITEM.search(text) and not OUTWARD_ITEM.search(text)]
@@ -684,9 +686,7 @@ def waiting_on_background(payload: dict, st: dict, run: List[dict]) -> Optional[
     msg = parallel.stop_message(run, items, SHOWN)
     if not msg:
         return None
-    ids = sorted(str(it.get("id") or "") for it in run)
-    key = ["background|" + i for i in ids] or ["background"]
-    if not first_time(st, key):
+    if not first_time(st, ["background"]):
         return None
     st["bg_nudge_turn"] = len(st["users"])
     conv.store(payload["conversationId"], st)

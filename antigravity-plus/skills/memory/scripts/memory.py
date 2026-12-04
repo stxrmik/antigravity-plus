@@ -28,7 +28,6 @@ Also imported by the hooks (session_start.py, guard.py, memory_sync.py). Stdlib 
 """
 from __future__ import annotations
 
-import argparse
 import datetime as dt
 import json
 import os
@@ -625,6 +624,7 @@ def cmd_forget(name: str, ws: str, scope: Optional[str]) -> Tuple[int, str]:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    import argparse  # the CLI's alone: hooks import this module for settings() before every call
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd")
     for name in ("show", "paths", "sync"):

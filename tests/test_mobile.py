@@ -395,6 +395,10 @@ def ios_run(cmd, binary, env):
         if a[2] == "ui" and ios["keyboard"]: return 0, json.dumps(dict(TREE, children=TREE["children"] + KEYBOARD)), ""
         if a[2] == "ui": return 0, json.dumps(TREE), ""
         if a[2] == "settext": return 0, json.dumps({"value": a[5], "role": "AXTextField"}), ""
+        if a[2] == "settle":
+            import time  # the deadline comes as a Unix time in ms: kept as seconds from now
+            ios.setdefault("settles", []).append([a[3], f"{int(a[4]) / 1000 - time.time():.1f}", *a[5:]])
+            return ios.get("settle_answer", (0, '{"still": true, "moving": false, "bare": false, "ms": 420, "frames": 30}\n', ""))
         if a[2] == "tap" and a[3] == "0.99999": return 3, "", "simbridge: this Xcode builds touch events in a format this helper doesn't know (inner size 0x90)\n"
         return 0, "", ""
     if a[:1] != ["simctl"]: return 127, "", "not found"
@@ -410,7 +414,10 @@ def ios_run(cmd, binary, env):
         with open(a[-1], "wb") as f: f.write(b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", 700, 1500 + ios["shots"]) + b"\0" * 20)
         return 0, "", ""
     if a[1] == "launch": return 0, f"{a[-1] if a[-1].count('.') else a[-3]}: 4242\n", ""
-    if a[1:3] == ["spawn", "AAAA-1"] and "launchctl" in a: return 0, "PID\tStatus\tLabel\n4242\t0\tUIKitApplication:com.ani.app[1a2b][rb-legacy]\n-\t0\tUIKitApplication:com.dead.app[3c4d][rb-legacy]\n", ""
+    if a[1:3] == ["spawn", "AAAA-1"] and "launchctl" in a:
+        ios["lists"] = ios.get("lists", 0) + 1  # quits_after: the app is gone from the list after that many looks
+        gone = ios.get("quits_after") and ios["lists"] > ios["quits_after"]
+        return 0, "PID\tStatus\tLabel\n" + ("" if gone else "4242\t0\tUIKitApplication:com.ani.app[1a2b][rb-legacy]\n") + "-\t0\tUIKitApplication:com.dead.app[3c4d][rb-legacy]\n", ""
     return 0, "", ""
 real_xcrun = mobile.xcrun
 def mobile_xcrun_real(): return bool(real_xcrun())
@@ -528,6 +535,40 @@ check("launch (iOS): restarts the app, keeps its output, passes arguments and th
       and launch[-6:] == ["com.ani.app", "-uiTest", "-AppleLanguages", "(en)", "-AppleLocale", "en"], launch)
 s = mobile.Sim(sims[0])
 check("alive (iOS): running, dead, never started", s.alive("com.ani.app") is True and s.alive("com.dead.app") is False and s.alive("com.none") is False)
+# the screen settles: on iOS the picture is taken once the simulator draws no more frames — at most the old fixed wait
+slept = []; mobile.time.sleep = lambda seconds: slept.append(seconds)
+ios["settles"] = []; code, text = out_of("tap", "--text", "Поздороваться", "--ios", "--shot")
+check("tap --shot (iOS): waits until the screen stops changing (no frame for 0.3 s, at most --wait), not a fixed second",
+      code == 0 and ios["settles"] == [["300", "1.0", "0"]] and not slept and "Screenshot: " in text and "still changing" not in text, (ios["settles"], slept, text))
+ios["settle_answer"] = (0, '{"still": false, "moving": true, "bare": false, "ms": 2500, "frames": 150}\n', "")
+ios["settles"] = []; code, text = out_of("swipe", "up", "--ios", "--shot", "--wait", "2.5")
+check("…a screen still moving at the end: the picture, and a word that it may be caught halfway",
+      code == 0 and ios["settles"] == [["300", "2.5", "0"]] and "still changing after 2.5 s" in text and "Screenshot: " in text, text)
+ios["settle_answer"] = (0, '{"still": false, "moving": false, "bare": true, "ms": 1000, "frames": 40}\n', "")
+ios["settles"] = []; code, text = out_of("launch", "com.ani.app", "--ios", "--shot")
+check("launch --shot (iOS): waits for that very app (its pid) to show elements — a launch screen has none — and says when it didn't",
+      code == 0 and ios["settles"] == [["300", "1.0", "4242"]] and "launch screen" in text, (ios["settles"], text))
+import plistlib
+ios_app = os.path.join(SP, "Ani.app"); os.makedirs(ios_app, exist_ok=True)
+with open(os.path.join(ios_app, "Info.plist"), "wb") as f: plistlib.dump({"CFBundleIdentifier": "com.ani.app"}, f)
+ios["settle_answer"] = (0, '{"still": false, "moving": false, "bare": true, "ms": 3000, "frames": 40}\n', "")
+ios["settles"] = []; code, text = out_of("run", ios_app, "--ios")
+check("run (iOS): up to 3 s for the launched app to be drawn and still; still on its launch screen then → says so, with what to do",
+      code == 0 and ios["settles"] == [["300", "3.0", "4242"]] and "launch screen" in text and "`wait`" in text and "Screenshot: " in text, (ios["settles"], text))
+ios.pop("settle_answer"); ios.update(lists=0, quits_after=1)
+code, text = out_of("run", ios_app, "--ios"); ios.pop("quits_after")
+check("run (iOS) whose wait ended early, the app drawn: it quits right after the screenshot → still a failed start (exit 1, said)",
+      code == 1 and "right after the screenshot" in text and "Screenshot: " in text, text)
+code, text = out_of("run", ios_app, "--ios")
+check("…and an app that keeps running: exit 0, nothing said", code == 0 and "not running" not in text and "NOT running" not in text, text)
+ios["settle_answer"] = (3, "", "simbridge: this Xcode tells of no drawn frames the way this helper knows\n")
+ios["settles"] = []; slept.clear(); code, text = out_of("tap", "--text", "Поздороваться", "--ios", "--shot", "--wait", "1.5")
+check("…a helper that can't watch the screen: the whole fixed wait, as before",
+      code == 0 and len(ios["settles"]) == 1 and slept and abs(sum(slept) - 1.5) < 0.3 and "Screenshot: " in text, (slept, text))
+ios.pop("settle_answer"); slept.clear()
+code, text = out_of("tap", "300", "400", "--shot", "--wait", "0.7", "--android")
+check("Android: the fixed wait before the picture, as before (how long the emulator takes to settle isn't measured)", code == 0 and slept == [0.7], (slept, text))
+mobile.time.sleep = lambda seconds: None
 mobile.remember("screens", "AAAA-1", [736, 1600])
 code, text = out_of("tap", "735.99", "100", "--ios")
 check("a helper that doesn't know this Xcode: exit 3 and what still works", code == 3 and "isn't supported" not in text and "Screenshots, launching, links and logs still work" in text and "deep links" in text, text)

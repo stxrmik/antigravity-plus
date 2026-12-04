@@ -75,8 +75,8 @@ Prefer the MCP tools `browser_list`, `browser_page`, and `browser_act` when avai
 2. **Inspect the page:** `browser_page` with `action="tree"` (`browser.py page --tree`) to get interactive refs
    (`[r12]`, `[r13]`, …), or `action="find"` / `action="text"` / `action="console"` / `action="network"`.
 3. **Act by ref:** `browser_act` (`browser.py act`) — `open`, `click`, `type`, `key`, `scroll`, `hover`, `select`,
-   `wait`, `back`/`forward`/`reload`, `close`, `activate`, `eval` (only when **Allow JavaScript** is toggled on in
-   the extension), `dialog`.
+   `wait`, `back`/`forward`/`reload`, `close`, `activate` (only when the user asks to see the tab), `eval` (only when
+   **Allow JavaScript** is toggled on in the extension), `dialog`. Pass your `tab` on every call (see below).
    - Code `dialog`: the tab shows an alert, confirm, prompt or «Leave site?» and does nothing else until it is
      answered. `dialog` dismisses it (Cancel / Stay on page); `accept` confirms — for «Leave site?» that drops the
      page's unsaved changes, so ask the user first. Or carry on in a new tab: `open` with `new`.
@@ -85,7 +85,22 @@ Prefer the MCP tools `browser_list`, `browser_page`, and `browser_act` when avai
 4. **Verify visually:** `browser_page` with `action="shot"` (`browser.py page --shot [--full]`) — saves a JPEG to
    `~/.gemini/antigravity-plus/browser/shots/` and returns the image so you can inspect the real rendered result.
 
-By default, `open` creates or reuses a tab inside the **Antigravity** tab group of the current Chrome window (or the side-panel chat's window) without raising the window unless `focus` is passed. Users can switch between tabs in the current window and a separate window under **Settings → Permissions → Where agents open pages**.
+By default, `open` creates or reuses a tab inside the **Antigravity** tab group of the current Chrome window (or the side-panel chat's window). Users can switch between tabs in the current window and a separate window under **Settings → Permissions → Where agents open pages**.
+
+### Background tabs and several agents
+
+- **Work in the background.** Pages open in background tabs; the user's tab stays as it is and Chrome's window is never
+  raised. Clicks, typing, keys, scrolling and screenshots work in a background tab and in a minimized window too
+  (real input, not DOM events). `activate` switches the user's tab and `focus` (on `open` / `activate`) also brings
+  Chrome to the front — only when the user asks to see a page (on Windows Chrome just flashes on the taskbar while
+  another app is in front).
+- **Keep to your tab.** Several agents may drive one browser at once, each in its own tab, and their commands on
+  different tabs run side by side. The browser knows which agent calls (in Antigravity the plugin's hook adds your
+  conversation to `browser_page` / `browser_act`; a terminal's `browser.py` sends it too; a Claude Code session its
+  session), so a call without a tab goes to your own last tab — a subagent's, before it has one, to its parent's.
+  Still pass your tab (`tab N` in the result's header) when you work in several. An `open` without a tab never
+  reuses a tab another agent is working in, and looking into another agent's tab by its id doesn't make it yours.
+  `tabs` marks tabs as `[yours]` / `[another agent's]`.
 
 ## Side-panel chat
 

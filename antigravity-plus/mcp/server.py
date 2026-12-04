@@ -426,10 +426,54 @@ def stop(proc: Any) -> None:
                 pass
 
 
+# The tool call this thread runs (each tools/call gets a thread): which agent made it — owner, and for a subagent its
+# parent — when known (see caller_from).
+CALL = threading.local()
+
+
+def _clean_id(raw: Any) -> str:
+    return " ".join(raw.split())[:200] if isinstance(raw, str) else ""
+
+
+def caller_from(args: dict, meta: Any) -> Tuple[str, str]:
+    """(owner, parent) of a tools/call: the `caller` {id, parent} that the plugin's PreToolUse hook (hooks/mcp_call.py)
+    puts into browser_page / browser_act arguments in Antigravity — it knows the conversation, this shared server
+    doesn't; else a conversation id in `_meta` (caller_of); else ("", "")."""
+    c = args.get("caller") if isinstance(args, dict) else None
+    if isinstance(c, dict) and _clean_id(c.get("id")):
+        return _clean_id(c.get("id")), _clean_id(c.get("parent"))
+    return caller_of(meta), ""
+
+
+def caller_of(meta: Any) -> str:
+    """An id of the agent behind a tools/call, from its `_meta`, when the client puts one there (a conversation or
+    session id): browser.py passes it on as the command's owner, so each agent keeps to its own Chrome tab. ""
+    otherwise — Antigravity Desktop runs one MCP server for all its conversations, so the process can't tell."""
+    if not isinstance(meta, dict):
+        return ""
+    found: Dict[str, str] = {}
+    for key, val in meta.items():
+        inner = val.items() if isinstance(val, dict) else [(key, val)]
+        for k, v in inner:
+            low = str(k).lower()
+            if isinstance(v, str) and 4 <= len(v.strip()) <= 200:
+                for word in ("conversation", "cascade"):  # not «session»: one MCP session serves every conversation
+                    if word in low and word not in found:
+                        found[word] = v.strip()
+    for word in ("conversation", "cascade"):
+        if word in found:
+            return "ag:" + found[word]
+    return ""
+
+
 def execute(cmd: List[str], cwd: str, limit: float) -> Tuple[int, Capture, Capture, bool]:
     """Run a command, its output read on threads; past `limit` seconds it is stopped. (exit code, stdout, stderr,
     stopped)."""
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+    owner = getattr(CALL, "owner", "")
+    if owner:
+        env["AGP_BROWSER_OWNER"] = owner
+        env["AGP_BROWSER_PARENT"] = getattr(CALL, "parent", "")
     proc = subprocess.Popen(cmd, cwd=cwd or None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, env=env, **HIDE)
     out, err = Capture(proc.stdout), Capture(proc.stderr)
@@ -857,13 +901,54 @@ def t_mobile_act(args: dict) -> Tuple[int, str]:
     return run_script("mobile", argv, ws, timeout)
 
 
+_BROWSER: Dict[str, Any] = {}  # browser.py loaded into this process (or the reason it couldn't be)
+_BROWSER_LOCK = threading.Lock()
+
+
+def _browser_module() -> Any:
+    """browser.py as a module of this process, loaded once; None when it can't be (then each call runs it as before).
+    An update restarts this server (install.py → RefreshMcpServers), so a loaded copy never outlives its files."""
+    with _BROWSER_LOCK:
+        if "mod" not in _BROWSER:
+            mod = None
+            try:
+                import importlib.util
+                path = SCRIPTS["browser"]
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    has_run_json = "\ndef run_json(" in f.read()  # an older copy would run its CLI on import
+                spec = importlib.util.spec_from_file_location("agp_browser", path) if has_run_json else None
+                if spec and spec.loader:
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
+                    if not callable(getattr(mod, "run_json", None)):
+                        mod = None
+            except BaseException as e:  # missing, older or broken (even a SystemExit): run it as a script
+                log(f"browser.py stays a script: {e!r}")
+                mod = None
+            _BROWSER["mod"] = mod
+        return _BROWSER["mod"]
+
+
 def _browser_run(argv: List[str], timeout: float = 45.0) -> Tuple[int, Any]:
-    """Ensure the browser hub is up, then run browser.py with --json. The flag goes first: argv often ends with
-    `-- <text>`, and after `--` argparse would take it for one more word (eval failed, type typed it)."""
-    ec, eout = run_script("browser", ["ensure"], os.getcwd(), min(15.0, timeout))
-    if ec != 0:
-        return ec, eout
-    return run_script("browser", ["--json", *argv], os.getcwd(), timeout, json_out=True)
+    """browser.py --json <argv>, inside this process (run_json): no new Python per browser action — ~0.1 s each on
+    macOS, more on Windows. Several calls run at once (each on its thread, with its own output and caller); one that
+    outlives `timeout` gets an answer anyway (it can't be killed like a script, but every browser.py call is bounded
+    by its own HTTP time limit). list, page and act start the hub themselves when it isn't up. The flag goes first:
+    argv often ends with `-- <text>`, and after `--` argparse would take it for one more word."""
+    mod = _browser_module()
+    if mod is None:
+        return run_script("browser", ["--json", *argv], os.getcwd(), timeout, json_out=True)
+    limit = time_limit(timeout)
+    box: List[Tuple[int, str, str]] = []
+    owner, parent = getattr(CALL, "owner", ""), getattr(CALL, "parent", "")
+    worker = threading.Thread(target=lambda: box.append(mod.run_json(argv, owner, parent)), daemon=True)
+    worker.start()
+    worker.join(limit)
+    what = f"browser.py {argv[0]}" if argv else "browser.py"
+    if not box:
+        return 124, f"{what} took longer than {limit:g} s and was given up on."
+    code, out, err = box[0]
+    return json_result(what, code, (out, "", 0), (err, "", 0))
 
 
 def t_browser_list(args: dict) -> Tuple[int, Any]:
@@ -953,6 +1038,9 @@ def t_browser_act(args: dict) -> Tuple[int, Any]:
             argv.append("--focus")
         if _bool(args, "force"):
             argv.append("--force")
+    elif action == "activate":
+        if _bool(args, "focus"):
+            argv.append("--focus")
     elif action == "click":
         ref = _str(args, "ref")
         x = _num(args, "x", -100000, 100000)
@@ -1327,11 +1415,17 @@ TOOLS: List[Dict[str, Any]] = [
      "properties": {"action": {"type": "string", "enum": ["tree", "text", "find", "shot", "console", "network", "tabs"],
                                "description": "Inspection action to run."},
                     "browser": {"type": "string", "description": "Browser id ('b2'), name substring, 'local', or 'remote'."},
-                    "tab": {"type": "integer", "minimum": 0, "description": "Tab ID (optional; defaults to active agent tab)."},
+                    "tab": {"type": "integer", "minimum": 0,
+                            "description": "Your tab: the `tab N` in your last browser result's header. Pass it on "
+                                           "every call — other agents may share the browser; without it the call "
+                                           "goes to your last tab."},
                     "all": {"type": "boolean", "description": "For 'tree': include all visible elements."},
                     "find": {"type": "string", "description": "For 'find': case-insensitive text query."},
                     "full": {"type": "boolean", "description": "For 'shot': full-page screenshot."},
                     "errors": {"type": "boolean", "description": "For 'console': only errors."},
+                    "caller": {"type": "object",
+                               "description": "Filled in by Antigravity Plus (which conversation calls) — leave it out.",
+                               "properties": {"id": {"type": "string"}, "parent": {"type": "string"}}},
                     "timeout": {"type": "number", "minimum": 1, "maximum": 120,
                                 "description": "Timeout in seconds (default 30)."}},
      "required": ["action"], "annotations": OPEN_WORLD_READ_ONLY},
@@ -1340,16 +1434,24 @@ TOOLS: List[Dict[str, Any]] = [
                     "open URLs (for remote browsers, localhost URLs are rewritten to the hub's LAN IP and fail if the "
                     "dev server listens on localhost only unless force=true), click, type, press keys, scroll, hover, "
                     "select, wait, navigate, manage tabs, eval JS, or answer a page's dialog (alert, confirm, prompt, "
-                    "«Leave site?»: a tab that shows one does nothing else; `dialog` dismisses it unless accept=true).",
+                    "«Leave site?»: a tab that shows one does nothing else; `dialog` dismisses it unless accept=true). "
+                    "Pages open in background tabs and everything works there (clicks, typing, screenshots): never "
+                    "'activate' a tab or pass focus unless the user asks to see it — it switches the user's tab.",
      "properties": {"action": {"type": "string",
                                "enum": ["open", "click", "type", "key", "scroll", "hover", "select", "wait",
                                         "back", "forward", "reload", "close", "activate", "eval", "dialog"],
                                "description": "Browser action to perform."},
                     "browser": {"type": "string", "description": "Browser id ('b2'), name substring, 'local', or 'remote'."},
-                    "tab": {"type": "integer", "minimum": 0, "description": "Tab ID (optional)."},
+                    "tab": {"type": "integer", "minimum": 0,
+                            "description": "Your tab: the `tab N` in your last browser result's header. Pass it on "
+                                           "every call — other agents may share the browser; without it the call "
+                                           "goes to your last tab."},
                     "url": {"type": "string", "description": "For 'open': URL to navigate to."},
                     "new": {"type": "boolean", "description": "For 'open': open in a new tab in the Antigravity group."},
-                    "focus": {"type": "boolean", "description": "For 'open': focus the tab."},
+                    "focus": {"type": "boolean",
+                              "description": "For 'open' and 'activate': also show the tab and bring Chrome to the "
+                                             "front — only when the user asks to see it (on Windows Chrome just "
+                                             "flashes on the taskbar while another app is in front)."},
                     "force": {"type": "boolean", "description": "For 'open' on remote: navigate even if hub_ip:port TCP probe fails."},
                     "ref": {"type": "string", "description": "Element ref (e.g. 'r12') for click/type/scroll/hover/select."},
                     "x": {"type": "number", "description": "X coordinate for 'click' (with y)."},
@@ -1366,6 +1468,9 @@ TOOLS: List[Dict[str, Any]] = [
                     "ms": {"type": "integer", "minimum": 1, "description": "For 'wait': milliseconds."},
                     "gone": {"type": "string", "description": "For 'wait': wait until text disappears."},
                     "expression": {"type": "string", "description": "For 'eval': JS expression (requires Allow JavaScript)."},
+                    "caller": {"type": "object",
+                               "description": "Filled in by Antigravity Plus (which conversation calls) — leave it out.",
+                               "properties": {"id": {"type": "string"}, "parent": {"type": "string"}}},
                     "timeout": {"type": "number", "minimum": 1, "maximum": 120,
                                 "description": "Timeout in seconds (default 30)."}},
      "required": ["action"], "annotations": DRIVES_DEVICE},
@@ -1439,6 +1544,7 @@ class Server:
         self.out = out
         self.lock = threading.Lock()
         self.protocol = PROTOCOLS[0]
+        self.meta_logged = False
 
     def send(self, msg: dict) -> None:
         # ASCII JSON: a lone surrogate from the request (\ud800) stays an escape instead of breaking the encoding
@@ -1527,7 +1633,11 @@ class Server:
             if not isinstance(args, dict):
                 self.error(mid, -32602, "arguments must be an object")
                 return
-            threading.Thread(target=self.call, args=(mid, tool, args), daemon=True).start()
+            meta = params.get("_meta")
+            if isinstance(meta, dict) and meta and not self.meta_logged:
+                self.meta_logged = True  # once: which keys the client sends, for whoever wonders who called
+                log(f"tools/call _meta keys: {sorted(str(k) for k in meta)[:12]}")
+            threading.Thread(target=self.call, args=(mid, tool, args, *caller_from(args, meta)), daemon=True).start()
         elif method in ("resources/list", "resources/templates/list", "prompts/list"):
             key = {"resources/list": "resources", "resources/templates/list": "resourceTemplates",
                    "prompts/list": "prompts"}[method]
@@ -1535,7 +1645,8 @@ class Server:
         else:
             self.error(mid, -32601, f"Method not found: {method}")
 
-    def call(self, mid: Any, tool: dict, args: dict) -> None:
+    def call(self, mid: Any, tool: dict, args: dict, owner: str = "", parent: str = "") -> None:
+        CALL.owner, CALL.parent = owner, parent
         started = time.time()
         try:
             code, out = tool["run"](args)

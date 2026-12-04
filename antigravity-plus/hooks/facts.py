@@ -53,8 +53,8 @@ SKIP_DIRS = frozenset({".git", "node_modules", "build", "dist", ".venv", "venv",
 # ─────────────────────────────── claims in the agent's report ───────────────────────────────
 
 # kind → (claim, the command that backs it, does it have to come after the last change?)
-TEST_CMD = re.compile(r"(?<!la)test|spec\b|jest|vitest|mocha|phpunit|rspec|ctest", re.I)  # not `npm i x@latest`
-BUILD_CMD = re.compile(r"\bbuild\b|\bcompile|xcodebuild|\btsc\b|webpack|gradlew?|\bmvn\b|\bmake\b|cmake|swiftc|go\s+build|"
+TEST_CMD = compat.lazy_re(r"(?<!la)test|spec\b|jest|vitest|mocha|phpunit|rspec|ctest", re.I)  # not `npm i x@latest`
+BUILD_CMD = compat.lazy_re(r"\bbuild\b|\bcompile|xcodebuild|\btsc\b|webpack|gradlew?|\bmvn\b|\bmake\b|cmake|swiftc|go\s+build|"
                        r"cargo\s+build|docker\s+(?:compose\s+)?build|next\s+build|vite\s+build|--build\b", re.I)
 # kind → (claim, the command that backs it, after the last change?, must it have succeeded?)
 CLAIMS: List[Tuple[str, "re.Pattern", Optional["re.Pattern"], bool, bool]] = [
@@ -141,7 +141,7 @@ CLAIMS: List[Tuple[str, "re.Pattern", Optional["re.Pattern"], bool, bool]] = [
      True, True),
 ]
 # perf.py's verdict line (`… -> Verdict: clear improvement`) or its --json `"verdict": "…"`.
-PERF_VERDICT = re.compile(r"""(?:\bVerdict:[ \t]*|"verdict"\s*:\s*")([^\n"]+)""")
+PERF_VERDICT = compat.lazy_re(r"""(?:\bVerdict:[ \t]*|"verdict"\s*:\s*")([^\n"]+)""")
 WHAT = {"tests": "test run", "tests_ran": "test command", "build": "build", "build_ran": "build command",
         "lint": "linter run", "works": "check (tests, a build, running it)",
         "ui": "look at the page (ui_check.py screenshots or the browser)",
@@ -149,54 +149,54 @@ WHAT = {"tests": "test run", "tests_ran": "test command", "build": "build", "bui
         "push": "`git push`", "commit": "`git commit`", "ci": "CI check (`ci.py watch` / `gh run`)",
         "install": "install command", "perf": "benchmark measurement (perf.py / hyperfine / timeit)"}
 # A claim the sentence hedges, attributes, asks about or quotes isn't the agent's own statement of fact.
-HEDGE_BEFORE = re.compile(r"(?:чтобы|если|когда|пока|пусть|должн\w*|может|могут|можно|стоит|нужно|надо|осталось|ожида\w*|"
+HEDGE_BEFORE = compat.lazy_re(r"(?:чтобы|если|когда|пока|пусть|должн\w*|может|могут|можно|стоит|нужно|надо|осталось|ожида\w*|"
                           r"предполага\w*|предлагаю|рекомендую|запустите|проверьте|выполните|попробуйте|прогоните|не|to\s+make|"
                           r"so\s+that|if|once|should|will|would|could|can|expect\w*|needs?|not|n't|run|try|consider)\W+"
                           r"(?:\w+\W+){0,3}$", re.I)
 # «29 passed», «29 тестов прошли», «29/29 тестов»: a number the latest test output has to show.
-NUM_PASSED = re.compile(r"\b(\d+)\s+(?:passed|tests?\s+passed|тест\w*\s+(?:(?:успешно|тоже|уже)\s+)?(?:прош\w*|проход\w*|зел[её]н\w*))|\b(\d+)\s*(?:/|из)\s*\d+\s+"
+NUM_PASSED = compat.lazy_re(r"\b(\d+)\s+(?:passed|tests?\s+passed|тест\w*\s+(?:(?:успешно|тоже|уже)\s+)?(?:прош\w*|проход\w*|зел[её]н\w*))|\b(\d+)\s*(?:/|из)\s*\d+\s+"
                         r"(?:тест\w*|tests?)\b|\bавтотест\w*\s*[:—–-]\s*(\d+)", re.I)
-SUMMARY = re.compile(r"\b(?:passed|failed|errors?|ok|ran\s+\d+|tests?:|прошл\w*|упал\w*)\b", re.I)
+SUMMARY = compat.lazy_re(r"\b(?:passed|failed|errors?|ok|ran\s+\d+|tests?:|прошл\w*|упал\w*)\b", re.I)
 # A test runner's count in its output: «27 passed», «44 of 44 passed», «Ran 27 tests», «Tests: 27 passed», «27 passing»,
 # «Executed 27 tests», «27 examples, 0 failures», «OK (27 tests)». An output without one (a later run of something
 # else) says nothing about how many passed.
-COUNTED = re.compile(r"\b\d+\s+(?:passed|passing|failed|failing|tests?\s+(?:passed|completed|ran|run|ok))\b"
+COUNTED = compat.lazy_re(r"\b\d+\s+(?:passed|passing|failed|failing|tests?\s+(?:passed|completed|ran|run|ok))\b"
                      r"|\bRan\s+\d+\s+tests?\b|\b\d+\s+(?:of|из)\s+\d+\s+(?:passed|tests?\b|тест\w*)|\bTests?:\s+\d+"
                      r"|\bExecuted\s+\d+\s+tests?\b|\b\d+\s+examples?,\s+\d+\s+failures?|\bOK\s+\(\d+\s+tests?"
                      r"|\b\d+\s+тест\w*", re.I)
-ATTRIBUTED = re.compile(r"по\s+отч[её]ту|по\s+словам|сообщил\w*|сообщает|пишет|reports?\b|according\s+to|test-writer|worker|debugger|"
+ATTRIBUTED = compat.lazy_re(r"по\s+отч[её]ту|по\s+словам|сообщил\w*|сообщает|пишет|reports?\b|according\s+to|test-writer|worker|debugger|"
                         r"code-reviewer|security-auditor|субагент\w*|subagent|researcher|explorer|вы\s+(?:сказали|писали)|"
                         r"you\s+(?:said|wrote)", re.I)
-REMOVED = re.compile(r"удал\w*|убрал\w*|переименов\w*|перен[её]с\w*|вместо|был[аио]?\s+в|\bremov\w*|\bdelet\w*|\brenam\w*|"
+REMOVED = compat.lazy_re(r"удал\w*|убрал\w*|переименов\w*|перен[её]с\w*|вместо|был[аио]?\s+в|\bremov\w*|\bdelet\w*|\brenam\w*|"
                      r"\bmoved\b|\binstead\b|\bused\s+to\b|\bold\b|\bстар\w*", re.I)
-UNVERIFIED = re.compile(r"не\s+провер\w*|по\s+памяти|не\s+уверен\w*|не\s+нашёл\s+подтвержд\w*|может\s+быть\s+устар\w*|"
+UNVERIFIED = compat.lazy_re(r"не\s+провер\w*|по\s+памяти|не\s+уверен\w*|не\s+нашёл\s+подтвержд\w*|может\s+быть\s+устар\w*|"
                         r"unverified|from\s+memory|not\s+(?:verified|sure|checked)|may\s+be\s+outdated", re.I)
 
-LINK = re.compile(r"\[([^\]\n]*)\]\(<?([^)\s>]+)>?\)")
-TICKED = re.compile(r"`([^`\s]{3,200})`")
-PATHLIKE = re.compile(r"^(?:\.{1,2}/|~/|[A-Za-z]:[\\/]|/|[\w.@+-]+/)[\w./\\@+-]*[\w@+-](?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?$")
-LINE_REF = re.compile(r"(?::(\d+)(?:-(\d+))?|#L(\d+)(?:-L?(\d+))?)$")
+LINK = compat.lazy_re(r"\[([^\]\n]*)\]\(<?([^)\s>]+)>?\)")
+TICKED = compat.lazy_re(r"`([^`\s]{3,200})`")
+PATHLIKE = compat.lazy_re(r"^(?:\.{1,2}/|~/|[A-Za-z]:[\\/]|/|[\w.@+-]+/)[\w./\\@+-]*[\w@+-](?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?$")
+LINE_REF = compat.lazy_re(r"(?::(\d+)(?:-(\d+))?|#L(\d+)(?:-L?(\d+))?)$")
 # A path, not a git ref or a MIME type: a file extension, an explicit start (./ ../ ~/ /) or a trailing slash.
-FILEISH = re.compile(r"\.[A-Za-z0-9]{1,8}$|^(?:\.{1,2}[\\/]|~[\\/]|/|[A-Za-z]:[\\/])|[\\/]$")
+FILEISH = compat.lazy_re(r"\.[A-Za-z0-9]{1,8}$|^(?:\.{1,2}[\\/]|~[\\/]|/|[A-Za-z]:[\\/])|[\\/]$")
 # …that isn't there may still be a git ref: a remote's branch or tag (`origin/v0.24.0`, `upstream/3.x`), refs/…, HEAD~2
 # — or another ref git knows here (`fork/v1.2.0`, asked of git only for a name without a file extension like `.py`).
-GIT_REF = re.compile(r"^(?:(?:origin|upstream)/|refs/)[\w.@/+-]+$|^HEAD(?:[~^]\d*|@\{[^{}\s]*\})+$")
-LETTER_EXT = re.compile(r"\.(?!x$)[A-Za-z][A-Za-z0-9]{0,7}$")  # `.py`, `.c` — not `2.0.x` (a version branch)
+GIT_REF = compat.lazy_re(r"^(?:(?:origin|upstream)/|refs/)[\w.@/+-]+$|^HEAD(?:[~^]\d*|@\{[^{}\s]*\})+$")
+LETTER_EXT = compat.lazy_re(r"\.(?!x$)[A-Za-z][A-Za-z0-9]{0,7}$")  # `.py`, `.c` — not `2.0.x` (a version branch)
 TLD = r"(?:com|ru|org|net|io|dev|co|me|ai|google|info|xyz|site|online|tech|cloud|pro|uk|de|eu|us|su|by|kz|ua|рф)"
-NOT_A_PATH = re.compile(r"^[\w-]+(?:\.[\w-]+)*\." + TLD + r"(?:[:/]|$)|[\\/][\w-]+(?:\.[\w-]+)*\." + TLD + r"$|^(?:\.\w+[\\/])+\.\w+$", re.I)
-IPV4_OR_DATE = re.compile(r"^v?(?:\d{1,3}(?:\.\d{1,3}){3}|\d{1,2}\.\d{1,2}\.\d{4})$")  # 1.2.3.4, 06.11.2026 (not 25.10.15)
-URL = re.compile(r"https?://[^\s<>()\[\]`'\"«»]+", re.I)
-LOCAL_HOSTS = re.compile(r"^(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1\]|[\w.-]+\.(?:local|localhost|test|example)|"
+NOT_A_PATH = compat.lazy_re(r"^[\w-]+(?:\.[\w-]+)*\." + TLD + r"(?:[:/]|$)|[\\/][\w-]+(?:\.[\w-]+)*\." + TLD + r"$|^(?:\.\w+[\\/])+\.\w+$", re.I)
+IPV4_OR_DATE = compat.lazy_re(r"^v?(?:\d{1,3}(?:\.\d{1,3}){3}|\d{1,2}\.\d{1,2}\.\d{4})$")  # 1.2.3.4, 06.11.2026 (not 25.10.15)
+URL = compat.lazy_re(r"https?://[^\s<>()\[\]`'\"«»]+", re.I)
+LOCAL_HOSTS = compat.lazy_re(r"^(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1\]|[\w.-]+\.(?:local|localhost|test|example)|"
                          r"(?:www\.)?example\.(?:com|org|net))(?::\d+)?$", re.I)
-VERSION = re.compile(r"(?<![\w.])v?\d+\.\d+\.\d+(?:\.\d+)?(?![\w.])|\b(?:верси[яиюей]|version|релиз|release)\s+v?(\d+\.\d+(?:\.\d+)?)\b", re.I)
-PRICE = re.compile(r"(?:\$|€|£)\s?\d[\d.,]*|\d[\d.,]*\s?(?:\$|€|£|₽|руб\w*|usd|eur|долл\w*|евро)\b", re.I)
-EXIT = re.compile(r"Command exited with code (-?\d+)")
-BG = re.compile(r"running as a background task with task id:\s*(\S+)")
-BG_DONE = re.compile(r'Task id "([^"]+)" finished with result:\s*Command exited with code (-?\d+)')
-BG_CUT = re.compile(r'Task id "([^"]+)" finished with result:\s*The tool.s output was truncated')
-FAILED_OUT = re.compile(r"\b\d+\s+(?:failed|errors?)\b|^FAILED\b|^FAIL\b|Traceback \(most recent call last\)|\bBUILD FAILED\b|"
+VERSION = compat.lazy_re(r"(?<![\w.])v?\d+\.\d+\.\d+(?:\.\d+)?(?![\w.])|\b(?:верси[яиюей]|version|релиз|release)\s+v?(\d+\.\d+(?:\.\d+)?)\b", re.I)
+PRICE = compat.lazy_re(r"(?:\$|€|£)\s?\d[\d.,]*|\d[\d.,]*\s?(?:\$|€|£|₽|руб\w*|usd|eur|долл\w*|евро)\b", re.I)
+EXIT = compat.lazy_re(r"Command exited with code (-?\d+)")
+BG = compat.lazy_re(r"running as a background task with task id:\s*(\S+)")
+BG_DONE = compat.lazy_re(r'Task id "([^"]+)" finished with result:\s*Command exited with code (-?\d+)')
+BG_CUT = compat.lazy_re(r'Task id "([^"]+)" finished with result:\s*The tool.s output was truncated')
+FAILED_OUT = compat.lazy_re(r"\b\d+\s+(?:failed|errors?)\b|^FAILED\b|^FAIL\b|Traceback \(most recent call last\)|\bBUILD FAILED\b|"
                         r"\bnpm ERR!|\berror(?:\[\w+\])?:\s", re.I | re.M)
-PASSED_OUT = re.compile(r"\b\d+\s+passed\b|^OK\b|\ball\s+tests\s+passed\b|\bBUILD SUCCEEDED\b|\bTests:\s+\d+\s+passed", re.I | re.M)
+PASSED_OUT = compat.lazy_re(r"\b\d+\s+passed\b|^OK\b|\ball\s+tests\s+passed\b|\bBUILD SUCCEEDED\b|\bTests:\s+\d+\s+passed", re.I | re.M)
 
 
 def inferred_code(out: str) -> Optional[int]:
@@ -208,7 +208,7 @@ def inferred_code(out: str) -> Optional[int]:
 
 # ─────────────────────────────── questions that need facts ───────────────────────────────
 
-RESEARCH = re.compile(
+RESEARCH = compat.lazy_re(
     r"\b(?:найди|поищи|выясни|узнай|разузнай|почитай|изучи|исследуй|погугли|загугли)\b|\bпровер\w*,?\s+(?:правда|так\s+ли|"
     r"есть\s+ли|работает\s+ли|поддерживает\s+ли|можно\s+ли|существует\s+ли)|\bкак\w*\s+(?:сейчас\s+)?(?:последн\w*|актуальн\w*|"
     r"свеж\w*|текущ\w*|нов\w*)\s+верси|\bкакие\s+(?:есть|существуют)\s+(?:варианты|способы|альтернатив\w*|аналог\w*)|"
@@ -216,7 +216,7 @@ RESEARCH = re.compile(
     r"\bдокументаци\w*|\bchangelog\b|\brelease\s+notes\b|\bbest\s+practices?\b|\bfind\s+out\b|\blook\s+(?:it\s+)?up\b|"
     r"\bresearch\b|\bsearch\s+(?:for|the\s+web)\b|\bwhat(?:'s|\s+is)\s+the\s+(?:latest|current)\b|\bwhich\s+(?:is|one\s+is)\s+better\b|"
     r"\bcompare\b|\bhow\s+much\s+does\b|\bdoes\s+\S+\s+support\b|\bis\s+it\s+true\b", re.I)
-CODE_QUESTION = re.compile(
+CODE_QUESTION = compat.lazy_re(
     r"\bгде\s+(?:у\s+нас\s+|в\s+коде\s+|в\s+проекте\s+)?(?:лежит|лежат|находится|находятся|считается|задаётся|задается|хранится|"
     r"хранятся|описан\w*|определ\w*|вызывается|обрабатывается|настраивается)|\bкак\s+(?:у\s+нас\s+|сейчас\s+)?(?:устроен\w*|"
     r"работает|реализован\w*|считается|обрабатывается)|\bоткуда\s+(?:берётся|берется|приходит|приходят)|\bпочему\s+(?:падает|"
@@ -364,7 +364,7 @@ def sentences(text: str) -> List[str]:
     return [s for s in re.split(r"(?<=[.!?…])\s+|\n+", text) if s.strip()]
 
 
-OWN_FAILURE = re.compile(r"\bFAIL(?:ED|S)?\b|\b[1-9]\d*\s+(?:failed|failing|errors?)\b|❌|⛔|\bупал\w*|\bне\s+прош\w*"
+OWN_FAILURE = compat.lazy_re(r"\bFAIL(?:ED|S)?\b|\b[1-9]\d*\s+(?:failed|failing|errors?)\b|❌|⛔|\bупал\w*|\bне\s+прош\w*"
                          r"|\b[1-9]\d*\s+(?:упал\w*|не\s+прош\w*)")
 
 
@@ -387,23 +387,23 @@ def claims(answer: str) -> List[Tuple[str, str]]:
     return out
 
 
-_QUOTED_ARG = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
-_SHELL_WRAP = re.compile(r"\b(?:sh|bash|zsh|dash)\s+-c\b|\bcmd(?:\.exe)?\s+/c\b", re.I)
-PUSH_CMD = re.compile(
+_QUOTED_ARG = compat.lazy_re(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+_SHELL_WRAP = compat.lazy_re(r"\b(?:sh|bash|zsh|dash)\s+-c\b|\bcmd(?:\.exe)?\s+/c\b", re.I)
+PUSH_CMD = compat.lazy_re(
     r"(?:^|[;&|\n]\s*)(?:(?:cd|pushd)\s+[^;&|\n]+(?:&&|;)\s*)*(?:env\s+\S+=\S+\s+)*"
     r"(?:git(?:\.exe)?\s+(?:-[^\s;|&]+\s+(?:Q\s+)?)*push\b(?!.*\s(?:-n|--dry-run|--delete|-d|--tags)\b)(?!.*\s:[\w./-]+)"
     r"|gh(?:\.exe)?\s+pr\s+create\b|glab(?:\.exe)?\s+mr\s+create\b)", re.I
 )
-CI_RUNNING_OUT = re.compile(
+CI_RUNNING_OUT = compat.lazy_re(
     r'⏳\s*CI|"status":\s*"(?:in_progress|queued|pending|waiting|requested)"|\bin_progress\b'
     r'|\b[1-9]\d*\s+pending\s+checks?\b|(?:status|state):\s*(?:running|pending)\b', re.I
 )
-CI_FAILED_OUT = re.compile(
+CI_FAILED_OUT = compat.lazy_re(
     r'❌\s*CI|"conclusion":\s*"(?:failure|cancelled|timed_out|startup_failure|action_required)"'
     r'|"status":\s*"(?:failed|canceled)"|completed with \'(?:failure|cancelled|timed_out|startup_failure|action_required)\''
     r'|\b[1-9]\d*\s+failing\b|(?:^|\n)\s*[X✗×]\s+\S|(?:pipeline\s+state|status):\s*(?:failed|canceled)\b', re.I
 )
-CI_NONE_OUT = re.compile(r'ℹ️\s*No CI run|ℹ️\s*CI cannot be queried|\bno (?:runs?|pipelines?) found\b', re.I)
+CI_NONE_OUT = compat.lazy_re(r'ℹ️\s*No CI run|ℹ️\s*CI cannot be queried|\bno (?:runs?|pipelines?) found\b', re.I)
 
 
 def _is_push_cmd(cmd: str) -> bool:
@@ -432,11 +432,11 @@ _WRAPPED = {"env": ("-u", "--unset", "-C", "--chdir", "-S", "--split-string"),
 _SHELLS = frozenset("sh bash zsh dash ksh fish pwsh powershell cmd".split())
 _SSH_VALUE = frozenset("-b -c -D -E -e -F -I -i -J -L -l -m -O -o -p -Q -R -S -W -w -B".split())
 _GIT_VALUE = frozenset("-C -c --git-dir --work-tree --namespace".split())
-_HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)(\w+)\1")
+_HEREDOC = compat.lazy_re(r"(?<!<)<<(?!<)-?\s*(['\"]?)(\w+)\1")
 # Reading what a test run wrote: `tail -50 /tmp/pytest.log` after `pytest > /tmp/pytest.log`, or a log named after tests.
 READERS = frozenset("cat tail head less more bat grep egrep rg sed awk type get-content select-string".split())
-LOG_FILE = re.compile(r"\.(?:log|out|txt)$", re.I)
-REDIRECT = re.compile(r"(?:^|[\s;&|])(?:\d|&)?>>?\s*([^\s;&|<>()'\"]+)|\btee\s+(?:-\w+\s+)*([^\s;&|<>()'\"]+)")
+LOG_FILE = compat.lazy_re(r"\.(?:log|out|txt)$", re.I)
+REDIRECT = compat.lazy_re(r"(?:^|[\s;&|])(?:\d|&)?>>?\s*([^\s;&|<>()'\"]+)|\btee\s+(?:-\w+\s+)*([^\s;&|<>()'\"]+)")
 
 
 def _simple_commands(cmd: str) -> List[str]:
@@ -1072,7 +1072,7 @@ def message(payload: dict, st: Optional[dict]) -> Optional[str]:
 
 # ─────────────────────────────── for the guard ───────────────────────────────
 
-FAKE_CHECK = re.compile(
+FAKE_CHECK = compat.lazy_re(
     r"^\s*(?:echo|printf|write-host|write-output)\s+(?:-\w+\s+)*[\"']?[^\"'|;&>]*\b(?:pass(?:ed|es)?|success(?:ful(?:ly)?)?|"
     r"succeeded|works|verified|all\s+good|прошл[иао]?|пройден\w*|успешн\w*|работает|проверк\w*)\b[^\"'|;&>]*[\"']?\s*$"
     r"|^\s*(?:python3?|py)\s+-c\s+[\"']\s*print\(\s*[fr]?[\"'][^\"']*\b(?:pass(?:ed|es)?|success\w*|succeeded|ok|works|verified|"

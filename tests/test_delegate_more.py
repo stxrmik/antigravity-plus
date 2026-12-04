@@ -535,5 +535,22 @@ check("budget: a week that won't last at this pace isn't just «fine»",
 QUOTA[:] = [0.2, 6.5 * 86400]
 code, out = run("budget")
 check("budget: spending far ahead of the week → tight, with the numbers", "a day would last → tight — save it" in out, out)
+
+# --- report: no repeated `cd "<own folder>" && `; diff default and cut line ---
+import importlib.util
+sys.path.insert(0, os.path.dirname(DELEGATE))
+spec = importlib.util.spec_from_file_location("delegate_unit", DELEGATE); dmod = importlib.util.module_from_spec(spec); sys.modules["delegate_unit"] = dmod; spec.loader.exec_module(dmod)
+tk = {"cwd": ws, "root": ws}
+cmds = [{"line": f'cd "{ws}" && pytest -q', "code": 0, "out": "3 passed"},
+        {"line": f"cd '{ws}' && ls", "code": 0, "out": ""},
+        {"line": f'cd "{ws}/shots" && ls', "code": 0, "out": ""},
+        {"line": f'cd "{ws}" && make bad', "code": 2, "out": "boom"}] + [{"line": f"echo {i}", "code": 0, "out": ""} for i in range(12)]
+shown = "\n".join(dmod.command_lines(cmds, tk))
+check("commands: the task's own `cd \"<folder>\" && ` is dropped", f'cd "{ws}" &&' not in shown and "pytest -q → 0" in shown or "pytest" not in shown, shown)
+check("commands: an early failed command is always shown, without the cd", "✗ make bad → 2" in shown and f'cd "{ws}"' not in shown, shown)
+check("commands: a cd into another folder stays", dmod.strip_own_cd(f'cd "{ws}/shots" && ls', tk) == f'cd "{ws}/shots" && ls'
+      and dmod.strip_own_cd(f"cd '{ws}' && ls", tk) == "ls", "")
+r = subprocess.run([sys.executable, DELEGATE, "diff", "--help"], capture_output=True, text=True, encoding="utf-8")
+check("diff --max-lines defaults to 300", "default: 300" in " ".join(r.stdout.split()), r.stdout)
 server.shutdown()
 sys.exit(0 if ok else 1)

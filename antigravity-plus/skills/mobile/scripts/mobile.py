@@ -68,6 +68,10 @@ IOS_KEYS = {"shift", "delete", "more", "space", "Return", "dictation"}  # identi
 TAPPABLE = {"Button", "Link", "Cell", "Switch", "CheckBox", "Tab", "TabButton", "MenuItem", "PopUpButton", "Slider",
             "RadioButton", "Toggle"} | IOS_FIELDS
 IOS_SIZES = {"normal": "large", "big": "accessibility-large"}
+# The iOS screen has settled when it drew no frame for this long (a focused field's blinking cursor aside: simbridge
+# tells its 0.15 s blinks from real motion). Measured on the simulator (2026-12-05): one action's frames pause at most
+# 0.22 s (a tap's highlight, then the pushed screen).
+SETTLE_QUIET_MS = 300
 ANDROID_SIZES = {"normal": "1.0", "big": "1.3"}
 # The system log of an app's process is mostly the system talking to itself (haptics, the keyboard, analytics…).
 # Kept: what the app logs itself, and the system's words about the app's own mistakes.
@@ -624,20 +628,40 @@ class Sim:
                    "`key enter` for the keyboard's return key, `key back` for the back gesture, `key home` for the home "
                    "screen; `type` replaces a field's text.")
 
+    def settle(self, most: float, pid: Optional[int] = None, moved: bool = False) -> str:
+        """Wait until the screen stops changing — no new frame for SETTLE_QUIET_MS (a focused field's blinking cursor
+        aside) and an app's elements on it (a launch screen has none; `pid`: that app's) — but at most `most`
+        seconds from now, the fixed wait this replaces; the helper's own start counts in. `moved`: count the stillness
+        only after the screen changed at all. "still": it settled; "moving": it was still changing at the end;
+        "bare": still, but no app elements (a launch screen, a game, a video); "": it couldn't be watched, and the
+        whole `most` was waited."""
+        if most <= 0:
+            return ""
+        started = time.time()
+        try:
+            data = json.loads(self.bridge("settle", str(SETTLE_QUIET_MS), str(int((started + most) * 1000)), str(pid or 0),
+                                          *(["moved"] if moved else []), timeout=most + 10) or "null")
+            if isinstance(data, dict):
+                return next((k for k in ("still", "moving", "bare") if data.get(k)), "")
+        except (Unsupported, Fail, ValueError):
+            pass
+        time.sleep(max(0.0, most - (time.time() - started)))
+        return ""
+
     def touch_ok(self) -> Optional[bool]:
         """Do touches reach the simulator? Pulls the home screen down — that opens the system search — and looks for
         its field; then closes it. None when it can't tell (the screen can't be read yet)."""
         for attempt in range(4):
             try:
                 self.launch(SPRINGBOARD, keep=True)
-                time.sleep(1.0)
+                self.settle(1.0)
                 w, h = self.size()
                 self.swipe(w * 0.5, h * 0.35, w * 0.5, h * 0.62, 250)
-                time.sleep(1.3)
+                self.settle(1.3, moved=True)  # nothing moved: the whole 1.3 s, a slow simulator isn't called deaf
                 opened = any(e["id"] == "SpotlightSearchField" for e in self.elements()[0])
                 if opened:
                     self.swipe(w * 0.5, h * 0.3, w * 0.5, h * 0.1, 250)
-                    time.sleep(0.8)
+                    self.settle(0.8)
                     return True
                 if attempt:  # twice in a row nothing happened: that's an answer
                     return False
@@ -903,6 +927,11 @@ class Droid:
 
     def is_field(self, el: dict) -> bool:
         return "EditText" in el["role"] or "TextField" in el["role"] or "field" in el.get("flags", [])
+
+    def settle(self, most: float, pid: Optional[int] = None, moved: bool = False) -> str:
+        """The fixed wait, as before: how long the emulator takes to settle hasn't been measured (see Sim.settle)."""
+        time.sleep(max(0.0, most))
+        return ""
 
     def set_text(self, el: Optional[dict], text: str) -> str:
         if any(ord(ch) > 126 or ord(ch) < 32 for ch in text):
@@ -1468,10 +1497,28 @@ def take(dev, suffix: str = "", out: str = "", label: str = "Screenshot") -> str
     return path
 
 
-def after(dev, args) -> None:
+def launched_pid(started: str) -> Optional[int]:
+    m = re.match(r"pid (\d+)$", started)
+    return int(m.group(1)) if m else None
+
+
+def settle(dev, most: float, pid: Optional[int] = None) -> str:
+    """Wait for the screen to settle (iOS: until it stops changing, at most `most` s; Android: `most` s), and say
+    when it didn't: a picture taken then may be caught halfway."""
+    state = dev.settle(most, pid)
+    if state == "moving":
+        print(f"(the screen was still changing after {most:g} s — an animation, a video or a spinner: if the picture "
+              "looks halfway, take another `shot`)")
+    elif state == "bare":
+        print(f"(after {most:g} s the screen shows no app elements — " + ("the app may still be on its launch screen, "
+              "or it quit" if pid else "a launch screen, a game or a video") + ")")
+    return state
+
+
+def after(dev, args, pid: Optional[int] = None) -> None:
     """--shot on an action: wait for the screen to settle, then show it."""
     if getattr(args, "shot", False):
-        time.sleep(max(0.0, getattr(args, "wait", 1.0)))
+        settle(dev, max(0.0, getattr(args, "wait", 1.0)), pid)
         take(dev)
         print("Look at it (read_file) before the next step; coordinates are its pixels.")
 
@@ -1644,7 +1691,7 @@ def cmd_boot(args) -> int:
                     if code != 0:
                         raise Fail("the simulator didn't boot: " + (err.strip().splitlines() or ["no reason given"])[-1][:300]
                                    + ("\n" + free_space_note() if free_space_note() else ""))
-                    time.sleep(3)
+                    sim.settle(3.0)  # the home screen is drawn and still
                     touches = sim.working_touches()
                     if touches is None:
                         break
@@ -1832,9 +1879,15 @@ def cmd_run(args) -> int:
     else:
         dev.install(path)
     started = time.time()
-    print(f"Launched: {dev.launch(app, args.arg, args.lang)}")
-    time.sleep(max(0.5, args.wait))
+    launched = dev.launch(app, args.arg, args.lang)
+    print(f"Launched: {launched}")
+    state = dev.settle(max(0.5, args.wait), launched_pid(launched))  # iOS: until the app is drawn and still
     alive = dev.alive(app)
+    if state == "moving" and alive is not False:
+        print(f"(the screen was still changing after {max(0.5, args.wait):g} s: the picture may be caught halfway)")
+    elif state == "bare" and alive is not False:
+        print(f"(after {max(0.5, args.wait):g} s the app shows no elements yet: it may still be on its launch screen — "
+              "`wait` for a text of its first screen, then `shot`)")
     if alive is False:
         print("⚠️ The app is NOT running any more: it crashed or quit on start.")
     take(dev)
@@ -1845,6 +1898,12 @@ def cmd_run(args) -> int:
         except Fail as e:
             print(f"Elements: {str(e).splitlines()[0]}")
     lines = dev.logs(app, int(time.time() - started) + 5)
+    if state == "still" and alive and dev.alive(app) is False:
+        # the wait ended as soon as the app was drawn, sooner than the old fixed one: a crash in those seconds is
+        # still a failed start
+        alive = False
+        if not any("not running" in ln for ln in lines):
+            lines.append(f"⚠️ {app} is not running any more: it crashed or quit right after the screenshot.")
     print("\n" + ("\n".join(ln[:300] for ln in lines) if lines else "Log: no errors since the launch."))
     print("\nLook at the screenshot (read_file) — a launch without a look isn't a check. Then `ui`, `tap`, `swipe`, `type`.")
     return 0 if alive is not False else 1
@@ -1852,8 +1911,9 @@ def cmd_run(args) -> int:
 
 def cmd_launch(args) -> int:
     dev = choose(args)
-    print(f"Launched {args.app} on {dev.title()}: {dev.launch(args.app, args.arg, args.lang, args.keep)}")
-    after(dev, args)
+    launched = dev.launch(args.app, args.arg, args.lang, args.keep)
+    print(f"Launched {args.app} on {dev.title()}: {launched}")
+    after(dev, args, launched_pid(launched))
     return 0
 
 
@@ -1897,7 +1957,7 @@ def cmd_shot(args) -> int:
             currently_dark = was == "dark" or (was != "light" and getattr(dev, "is_dark", lambda: False)())
             other = "light" if currently_dark else "dark"
             dev.set_appearance(other)
-            time.sleep(1.5)
+            settle(dev, 1.5)
             try:
                 take(dev, other, label="Light mode" if other == "light" else "Dark mode")
             finally:
@@ -1907,7 +1967,7 @@ def cmd_shot(args) -> int:
     if args.big_text:
         was_size = dev.text_size()
         dev.set_text_size("big")
-        time.sleep(1.5)
+        settle(dev, 1.5)
         try:
             take(dev, "big-text", label="Large text")
         finally:
@@ -2067,7 +2127,8 @@ def cmd_wait(args) -> int:
                 return 0
         if time.time() >= deadline:
             break
-        time.sleep(0.8)
+        # iOS: a look at the screen takes 0.1–0.4 s (measured), so look again sooner; Android: as before (unmeasured)
+        time.sleep(0.3 if dev.platform == "ios" else 0.8)
     if unread:
         print(f"The screen couldn't be read for {args.timeout:g} s, so there's no telling: {unread}")
         return 1
@@ -2113,7 +2174,8 @@ def parser() -> argparse.ArgumentParser:
     target.add_argument("--device", default="", metavar="NAME", help="a device by name, UDID or adb serial")
     then = argparse.ArgumentParser(add_help=False)
     then.add_argument("--shot", action="store_true", help="take a screenshot after it")
-    then.add_argument("--wait", type=float, default=1.0, metavar="S", help="seconds to wait before that screenshot")
+    then.add_argument("--wait", type=float, default=1.0, metavar="S",
+                      help="seconds to wait before that screenshot (iOS: at most; it's taken once the screen stops changing)")
 
     def add(name, fn, parents=(target,), **kw):
         p = sub.add_parser(name, parents=list(parents), **kw)
@@ -2139,7 +2201,8 @@ def parser() -> argparse.ArgumentParser:
         if name == "run":
             p.add_argument("--arg", action="append", default=[], help="an argument for the app, repeatable: --arg=-uiTest")
             p.add_argument("--lang", default="", help="the app's language, e.g. ru or en")
-            p.add_argument("--wait", type=float, default=3.0, metavar="S", help="seconds between launch and screenshot")
+            p.add_argument("--wait", type=float, default=3.0, metavar="S",
+                           help="seconds between launch and screenshot (iOS: at most; sooner once the app is drawn and still)")
     p = add("launch", cmd_launch, parents=(target, then), help="start an installed app")
     p.add_argument("app", help="bundle id or package name")
     p.add_argument("--arg", action="append", default=[], help="an argument for the app, repeatable: --arg=-uiTest")

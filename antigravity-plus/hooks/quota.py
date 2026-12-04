@@ -23,7 +23,6 @@ import os
 import re
 import sys
 import time
-import urllib.request
 from typing import Dict, List, Optional, Tuple
 
 import compat
@@ -47,7 +46,6 @@ FAMILIES = (("claude", "gpt", "opus", "sonnet"), ("gemini", "orchestrator", "fla
 
 Endpoint = Tuple[str, str]  # (host:port, CSRF token)
 # the language server is local: no proxy (and no slow lookup of the system's proxy settings on macOS)
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def setting() -> bool:
@@ -63,11 +61,12 @@ def setting() -> bool:
 
 def rpc(ep: Endpoint, method: str, timeout: float = TIMEOUT) -> dict:
     """POST {} to the language server; raises on any failure."""
+    import urllib.request  # here, not at the top: PreInvocation imports this module before every model call
     base = ep[0] if re.match(r"^https?://", ep[0]) else f"http://{ep[0]}"
     req = urllib.request.Request(f"{base}/{SERVICE}/{method}", data=b"{}", method="POST",
                                  headers={"Content-Type": "application/json", "Connect-Protocol-Version": "1",
                                           "x-codeium-csrf-token": ep[1]})
-    with OPENER.open(req, timeout=timeout) as r:
+    with compat.ls_opener().open(req, timeout=timeout) as r:
         data = json.loads(r.read().decode("utf-8") or "{}")
     if not isinstance(data, dict):
         raise ValueError("not an object")

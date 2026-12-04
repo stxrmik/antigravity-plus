@@ -93,12 +93,16 @@ def redact(text: str) -> str:
 
 
 def secret_problems(path: str, root: str) -> List[dict]:
-    """Secrets written into a file git would commit (in a git repo, not ignored)."""
+    """Secrets written into a file git would commit (in a git repo, not ignored). The file is searched first: git runs
+    (~20 ms, after every write and edit) only when there is something it would commit."""
+    found = find_secrets(read(path, MAX_BYTES))[:5]
+    if not found:
+        return []
     r = run(["git", "check-ignore", "-q", path], cwd=os.path.dirname(path) or root)
     if not r or r[0] == 0 or "not a git repository" in r[1]:
         return []  # ignored by git, or no git here: nothing would be committed
     return [problem("secrets", f"possible {kind}: keep it out of the repository (.env or another ignored file)",
-                    line, None, "secret") for line, kind in find_secrets(read(path, MAX_BYTES))[:5]]
+                    line, None, "secret") for line, kind in found]
 
 
 def problem(tool: str, msg: str, line=None, col=None, kind: str = "syntax", code: str = "") -> dict:

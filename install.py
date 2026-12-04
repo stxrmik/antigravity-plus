@@ -879,12 +879,17 @@ def install_claude_skill(python: str) -> Optional[str]:
     if not claude_skill_ours():
         return f"  claude : {CLAUDE_DEST} is another skill named «antigravity» — left as it is"
     changed = sync(CLAUDE_SRC, CLAUDE_DEST, bridge_files())
-    skill = os.path.join(CLAUDE_DEST, "SKILL.md")
     if python != "python3":  # Windows: the skill's commands start Python the way this computer can
-        with open(skill, encoding="utf-8") as f:
-            text = f.read()
-        with open(skill, "w", encoding="utf-8") as f:
-            f.write(text.replace("python3 ${CLAUDE_SKILL_DIR}", python + " ${CLAUDE_SKILL_DIR}"))
+        for dp, _dns, fns in os.walk(CLAUDE_DEST):  # SKILL.md and references/*.md
+            for fn in fns:
+                if not fn.endswith(".md"):
+                    continue
+                path = os.path.join(dp, fn)
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+                if "python3 ${CLAUDE_SKILL_DIR}" in text:
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(text.replace("python3 ${CLAUDE_SKILL_DIR}", python + " ${CLAUDE_SKILL_DIR}"))
     if not WINDOWS:
         script = os.path.join(CLAUDE_DEST, "scripts", "delegate.py")
         os.chmod(script, os.stat(script).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)

@@ -62,31 +62,15 @@ Once per session, and again before you hand over a big batch:
 | `ultra` | Gemini 4 Carbon (High) → Orchestrator (Carbon) → Carbon (Medium) → Neon (High) → Claude Opus 5.5 (High) | complex, specific tasks — don't lower `--timeout` (default 1800 s) |
 | `claude` | Claude Sonnet 5.5 (High) → Opus 5.5 (High) in Antigravity | Claude-level care, on Antigravity's separate Claude quota |
 
-- Measured across two benchmarks:
-  - **2026-11-20 (Antigravity 2.33.0, 5 tasks, 48 runs, 16 models):** every run passed except Hydrogen (Low) on one nested
-    case of the largest task. Model time (small tasks / largest): Hydrogen (Low) 0.5 / 1.3 min, Hydrogen (Medium)
-    0.7–1.5 / 3.8, Hydrogen (High) 1.1–2.7 / 8.7, Neon (Medium) 2.3–2.8 / 8.0, Neon (High) 3.6–5.9 / 17, Orchestrator
-    (Neon) 4.5–6.3 / 21, Hydrogen (XHigh) 2.8–5.2 / 40, Carbon (High) & Orchestrator (Carbon) 11–21 / 26, Claude Sonnet
-    5.5 (High) 0.8–1.6 / 6.3.
-  - **2026-11-24 (Antigravity 2.35.0, 2 tasks: DAG scheduler 14 tests + 4-bug parser/offset/quota fix 4 tests, 20 runs,
-    ≈ $10.50 at API prices in total):** times and costs match the plugin's usage records; the pass rates come only from
-    that benchmark's own report (its folder is gone). Per that report every active Hydrogen & Neon run passed 100% — Hydrogen (Low) 24 / 36 s ($0.12–$0.15),
-    Hydrogen (Medium) 53 / 72 s ($0.17–$0.30), **Neon (Low) 70 / 75 s ($0.30–$0.31)** (2× faster than Hydrogen (High)
-    at about the same cost, so it joined `standard`), Hydrogen (High) 2.1 / 2.7 min, Neon (Medium) 2.1 / 2.7 min,
-    Hydrogen (XHigh) 3.4 / 7.7 min, Neon (High) 4.6 / 5.6 min, Orchestrator (Neon) 5.5 min on A (`3` Neon + `4` Hydrogen
-    calls; B > 9 min planning at the 540 s cap), Carbon (Medium) 4/4 at 8.3 min before final cutoff, Orchestrator (Carbon)
-    & Carbon (High) > 9 min at the 540 s cap.
+- Benchmarks (2026-11-20, 2026-11-24: pass rates, times and costs per model) and why `ultra` and the Claude quota
+  work as they do: read `${CLAUDE_SKILL_DIR}/references/benchmarks.md` when choosing between close tiers or
+  judging a slow run.
 - Within a tier the script decides from the limits left: it skips used-up models, takes a tight quota last, and for
   `standard` and `strong` first takes a quota that has plenty to spare or resets soon unused. The line «Why this
   model» in its output says what decided. `claude` and `ultra` keep their order (they name the model family the task
   needs). All Gemini models share one quota, so when it is used up the tiers move to Claude.
 - Antigravity's Claude quota is the scarce one: ~2.5% of its week per API dollar, about 60× the Gemini quota per task
   (one task ≈ 0.5–3% of the Claude week). Use `claude` when Claude's care matters or that quota would reset unused.
-- `ultra` is Carbon at its recommended High effort — every step at full depth —, then Orchestrator (Carbon), where
-  Carbon plans and Hydrogen carries the plan out. Per the changelog, paid Google AI Pro gets Neon and Orchestrator (Neon)
-  since Antigravity 2.34; nothing there gives it Carbon. Only the configurable Orchestrator defaults to High effort
-  (App 2.35.0: Settings > Models starts at High; there you also pick the Planner/Executor pair). Carbon's API price
-  doubles on 2026-12-01.
 - **Experimental** — every model Antigravity offers in no tier: `delegate.py models` lists them with Antigravity's own
   tags («New», «Leaving on …») and notes, and any model it adds later shows up there too. Take one by its exact id.
   The tiers are rules (family + effort) resolved against the live model list, so a renamed or retired model drops out
@@ -135,37 +119,10 @@ It prints the task id at once. Then follow it while you work on your own part:
   `run`) in the foreground on a long task: Claude Code's Bash tool backgrounds commands past ~3 minutes anyway, so use
   Monitor (`watch --follow`) or `run_in_background: true` from the start.
 - Don't poll, and don't edit files in its scope until it reports.
-- **How many at once:** `--max-parallel N` (or once: `delegate.py settings --max-parallel N`) keeps at most N tasks
-  running. A task over the limit waits in a queue (id `q-…`, first in `list`) and starts by itself when one finishes;
-  `wait`, `watch`, `result` and `cancel` take a `q-…` id. Tasks you run at once share this computer's CPU and memory.
-  Let at most two of them build (xcodebuild, Gradle, docker build, renders) at the same time. Seen live: four parallel
-  app builds stalled a 16 GB laptop. On the Antigravity side the user can also lower the priority of agents'
-  commands and cap the number of heavy ones (Antigravity Plus `/settings`: agent priority, heavy commands).
-- **Errors on Antigravity's side** («Stopped by an error», an API stream that broke off — even on the first model call)
-  are resumed automatically with a short «go on», up to 2 times per turn (`--retries N`, `settings --retries N`; a
-  follow-up or the next piece of a series starts with 2 again).
-  A background supervisor does it even when nothing waits for the task. The report quotes the error. When the task
-  wasn't resumed (no resumes left, or a quota/permission/model error that a resume won't fix), go on yourself:
-  `delegate.py send <id> "Go on from where you stopped."` — it keeps its context.
-- **A CLI turn that ends waiting** — a short last line like «Waiting for …» without ✅/⚠️/⛔ (for a process it started
-  detached, which nothing wakes it for), or a command an older agy left running — gets a wake-up turn from the same
-  `--retries`. With none left it ends ❌ «ended its turn waiting», not ✅: wake it with `delegate.py send <id> "…"`.
-- «Ended its turn; something it started still runs there» (`list` shows `background`): a build, server, render or
-  subagent it started is still going, and it carries on by itself when that finishes. The report lists each such
-  command with how long it has run, its last line of output, its log file and its processes (PIDs). Wait for the rest
-  with `wait <id>` in the background (or keep the watch running), with no follow-ups asking it to wait. One that hangs
-  (no new output for a long time): tell the user its PIDs; stop it only with their OK. `list` shows `gone` for a
-  task whose conversation was deleted in Antigravity: nothing more comes from it.
-- It works in the current folder; `--cwd <path>` for another one. The first task in a folder Antigravity doesn't know
-  yet creates an Antigravity project for it (the report says so).
-- **Antigravity CLI:** when Antigravity Desktop isn't running but the CLI (`agy`) is installed, tasks run there,
-  headless (`--via auto`, the default; `--via desktop|cli`, `AGP_DELEGATE_VIA`, or `delegate.py settings --via cli`
-  to choose; `delegate.py settings --no-launch on` stops any command from starting Desktop; `run --no-claude` or
-  `settings --no-claude on` keeps tiers off Claude models). Everything above works the
-  same, with three differences: no live quota figures (`budget`/`models` show the last Desktop quota snapshot with its
-  age when one was saved), a message sent while a turn runs goes out when the
-  turn ends, and nobody can approve anything — what the guard would ask about is denied and listed in the report
-  (exit 2). `diff` there is the folder's change since the start (git: exact; elsewhere: files by size and time).
+- **How many at once:** `--max-parallel N` queues the rest (`q-…` ids); at most two builds at once. More: `references/details.md`.
+- **Errors, a CLI turn that ends waiting, background commands, the Antigravity CLI** (resumes, `gone` tasks, PIDs of a
+  hung command, `--via`): read `${CLAUDE_SKILL_DIR}/references/details.md` when a task ends in an error, ends
+  «waiting», says «something it started still runs there», or Desktop isn't running.
 - Exit code: 0 finished · 4 it asks you a question and waits (answer it, then `wait` again) · 2 needs attention (it
   waits for an approval in Antigravity, the CLI denied an action, or it was canceled or failed) · 3 still running after `--timeout` (default
   30 min; `wait <id>` goes on waiting) · 1 error (Antigravity not reachable, no model with quota left, …).
@@ -208,9 +165,9 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/delegate.py series api-v2
 ## When it reports
 
 1. The agent's words are claims. Check before you build on them or pass them on:
-   `python3 ${CLAUDE_SKILL_DIR}/scripts/delegate.py diff <id>` shows its changes as a unified diff (`--stat` for
-   counts, paths or directories to narrow it down; `--all-changes` for CLI tasks to include everything changed in the
-   folder meanwhile); then run the checks yourself. For a light task, `diff` plus one test run is enough.
+   `delegate.py diff <id> --stat` first (counts per file), then `delegate.py diff <id> <paths>` for what you'll
+   read — a full diff costs thousands of tokens (default cut at 300 lines; `--max-lines N` for more; `--all-changes` for
+   CLI tasks to include everything changed in the folder meanwhile); then run the checks yourself. For a light task, `diff` plus one test run is enough.
    It says it looked at a picture (a frame, a screenshot, a cover)? «Images it opened» lists each image its file
    viewer actually showed it, with its size, and the ones it couldn't open. An image missing there wasn't seen.
 2. Small fixes: make them yourself. More work on the same thing:

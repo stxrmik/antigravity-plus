@@ -31,7 +31,6 @@ import os
 import re
 import sys
 import time
-import urllib.request
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 import compat
@@ -50,7 +49,6 @@ UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 EFFORT_RE = re.compile(r"(?:-tiered)?(?:-(?:minimal|low|medium|high|xhigh|thinking))?$")
 PLACEHOLDER_RE = re.compile(r"model[-_ ]placeholder", re.I)  # an enum (MODEL_PLACEHOLDER_M527), not a model's name
 TS_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$")
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # the language server is local: no proxy
 
 Endpoint = Tuple[str, str]                         # (host:port, CSRF token)
 Reading = Tuple[List[str], int, Optional[float]]   # (the model's names, its window, when the call was made)
@@ -278,12 +276,13 @@ def metadata(ep: Endpoint, conv_id: str, offset: int = 0, timeout: float = TIMEO
     body: dict = {"cascadeId": conv_id}
     if offset > 0:
         body["generatorMetadataOffset"] = offset
+    import urllib.request  # here, not at the top: hooks import this module on every call
     req = urllib.request.Request(f"{base}/{SERVICE}/GetCascadeTrajectoryGeneratorMetadata",
                                  data=json.dumps(body).encode("utf-8"), method="POST",
                                  headers={"Content-Type": "application/json", "Connect-Protocol-Version": "1",
                                           "x-codeium-csrf-token": ep[1]})
     try:
-        with OPENER.open(req, timeout=timeout) as r:
+        with compat.ls_opener().open(req, timeout=timeout) as r:
             raw = r.read(limit + 1) if limit > 0 else r.read()
         if limit > 0 and len(raw) > limit:
             return None

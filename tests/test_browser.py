@@ -746,6 +746,41 @@ try:
           and "hidden behind other windows" in anote_lines[1],
           (rc_anote, out_anote, err_anote))
 
+    # The command says which agent sent it (owner), so the extension keeps each agent in its own tab
+    no_owner = {"AGP_BROWSER_OWNER": "", "AGP_BROWSER_PARENT": "", "ANTIGRAVITY_CONVERSATION_ID": "",
+                "CLAUDE_CODE_SESSION_ID": ""}
+
+    def last_cmd(op: str) -> dict:
+        got = [c for c in ext_remote.received_cmds if c.get("op") == op]
+        return got[-1] if got else {}
+
+    rc_ow, out_ow, err_ow = run_cli("act", "--browser", "b2", "activate",
+                                    env={**no_owner, "ANTIGRAVITY_CONVERSATION_ID": "conv-a1"})
+    cmd_ow = last_cmd("activate")
+    check("CLI from an Antigravity agent's terminal: the command's owner is its conversation, activate has no focus",
+          rc_ow == 0 and cmd_ow.get("owner") == "ag:conv-a1" and "focus" not in (cmd_ow.get("args") or {}),
+          (rc_ow, out_ow, err_ow, cmd_ow))
+    rc_ow2, _, err_ow2 = run_cli("act", "--browser", "b2", "activate", "--focus",
+                                 env={**no_owner, "CLAUDE_CODE_SESSION_ID": "sess-9",
+                                      "AGP_BROWSER_OWNER": "  explicit \n owner ", "AGP_BROWSER_PARENT": "ag:top"})
+    cmd_ow2 = last_cmd("activate")
+    check("CLI: AGP_BROWSER_OWNER wins (one line) with its parent (a subagent's), activate --focus asks to raise "
+          "the window",
+          rc_ow2 == 0 and cmd_ow2.get("owner") == "explicit owner" and cmd_ow2.get("parent") == "ag:top"
+          and (cmd_ow2.get("args") or {}).get("focus") is True,
+          (rc_ow2, err_ow2, cmd_ow2))
+    rc_ow3, _, _ = run_cli("act", "--browser", "b2", "back", env={**no_owner, "CLAUDE_CODE_SESSION_ID": "sess-9"})
+    check("CLI from Claude Code: the owner is its session", rc_ow3 == 0 and last_cmd("back").get("owner") == "cc:sess-9",
+          last_cmd("back"))
+    rc_ow4, _, _ = run_cli("act", "--browser", "b2", "forward", env=no_owner)
+    check("CLI that can't tell who it is: no owner in the command",
+          rc_ow4 == 0 and "owner" not in last_cmd("forward"), last_cmd("forward"))
+    _, _, b_api_ow = http_req(PORT, "POST", "/api/call", headers=API_HDR, body={
+        "browser": "b2", "op": "reload", "args": {}, "owner": ["not", "a", "string"], "parent": "ag:p"})
+    check("/api/call ignores an owner that isn't a string, and a parent without an owner",
+          json.loads(b_api_ow).get("ok") and "owner" not in last_cmd("reload") and "parent" not in last_cmd("reload"),
+          (b_api_ow, last_cmd("reload")))
+
     rc_shot, out_shot, err_shot = run_cli("page", "--browser", "b2", "--shot")
     shot_files = [f for f in os.listdir(SHOTS_DIR) if f.endswith(".jpg")] if os.path.isdir(SHOTS_DIR) else []
     saved_ok = False

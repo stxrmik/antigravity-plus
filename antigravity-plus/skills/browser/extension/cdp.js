@@ -4,6 +4,9 @@
 // - Dispatches real input events (mouse, keyboard, wheel, text), screenshots, and JS evaluation.
 // - Every command has a time limit, and a page's JavaScript dialog (alert, confirm, prompt, «Leave site?») is tracked:
 //   while one is open the page answers nothing, so a command fails at once with code "dialog" instead of hanging.
+// - Background tabs and minimized windows need no activation: Chrome (seen live in 158) takes screenshots and real
+//   input in a hidden tab, so nothing here switches the user's tab or raises a window unless the caller asks (focus).
+//   Raising a window is what made Chrome flash on the Windows taskbar: Windows refuses focus to a background app.
 
 import { parseKeyCombo } from "./keys.js";
 
@@ -16,6 +19,9 @@ export const limits = {
   enableMs: 3000,    // each Page/Runtime/Log/Network.enable on attach (non-fatal)
   commandMs: 15000,  // any other CDP command unless the caller passes its own
   scriptMs: 15000,   // chrome.scripting.executeScript (background.js)
+  shotMs: 15000,     // a screenshot of the tab its window shows
+  hiddenShotMs: 10000,  // … of a background tab (Chrome renders it just for the capture)
+  hiddenInputMs: 4000,  // each real input event in a hidden tab, before background.js falls back to DOM events
 };
 
 export class CdpError extends Error {
@@ -219,9 +225,19 @@ export async function ensureAttached(tabId) {
     }
     attachedTabs.add(tabId);
     // Page first: its dialog events tell why the others may hang (Runtime.enable waits while a dialog is open).
-    for (const domain of ["Page.enable", "Runtime.enable", "Log.enable", "Network.enable"]) {
+    // Focus emulation last: a page in a background tab behaves as a visible, focused one — visibilityState
+    // "visible", document.hasFocus(), requestAnimationFrame, CSS transitions and timers at full speed (hidden: no
+    // frames, timers ~8/s) — and keeps it across navigations (seen live in Chrome 158). So agents work in background
+    // tabs, several at once, without showing them; Playwright does the same for every page.
+    for (const [domain, params] of [
+      ["Page.enable", {}],
+      ["Runtime.enable", {}],
+      ["Log.enable", {}],
+      ["Network.enable", {}],
+      ["Emulation.setFocusEmulationEnabled", { enabled: true }],
+    ]) {
       try {
-        await withTimeout(chrome.debugger.sendCommand({ tabId }, domain, {}), limits.enableMs, `${domain} timed out`);
+        await withTimeout(chrome.debugger.sendCommand({ tabId }, domain, params), limits.enableMs, `${domain} timed out`);
       } catch (_err) {
         // Non-fatal if a domain is transiently unavailable or the page is blocked.
       }
@@ -305,12 +321,14 @@ export function formatMs(ms) {
 }
 
 function busyError(tabId, what, ms) {
-  return new CdpError(
+  const err = new CdpError(
     "page_busy",
     `Tab ${tabId} didn't answer ${what} in ${formatMs(ms)}: a dialog the extension didn't see, a long ` +
       "script or a frozen tab. Look at it (browser_page shot), answer a dialog with browser_act dialog, or open the " +
       "page in a new tab (new: true).",
   );
+  err.method = what;  // which command: background.js falls back to DOM events only when an Input.* one was stuck
+  return err;
 }
 
 // A command that fails at once when the tab shows a dialog, as soon as one opens while it runs, and after `timeoutMs`
@@ -402,30 +420,18 @@ export function getNetworkEntries(tabId, { limit = 50 } = {}) {
   return entries.slice(-lim);
 }
 
-export async function getVisibilityState(tabId) {
-  try {
-    const res = await sendCommand(tabId, "Runtime.evaluate", {
-      expression: "document.visibilityState",
-      returnByValue: true,
-    });
-    const val = res && res.result ? res.result.value : "";
-    return String(val || "visible");
-  } catch (_err) {
-    return "visible";
-  }
-}
-
-export async function mouseMove(tabId, x, y) {
+// Input: `timeoutMs` caps each CDP command (a hidden tab gets a short one, then the DOM fallback in background.js).
+export async function mouseMove(tabId, x, y, { timeoutMs = 0 } = {}) {
   await sendCommand(tabId, "Input.dispatchMouseEvent", {
     type: "mouseMoved",
     x,
     y,
     button: "none",
     buttons: 0,
-  });
+  }, { timeoutMs });
 }
 
-export async function mouseClick(tabId, x, y, { button = "left", double = false } = {}) {
+export async function mouseClick(tabId, x, y, { button = "left", double = false, timeoutMs = 0 } = {}) {
   const btn = button === "right" ? "right" : "left";
   const btnMask = btn === "right" ? 2 : 1;
   await sendCommand(tabId, "Runtime.evaluate", {
@@ -433,7 +439,7 @@ export async function mouseClick(tabId, x, y, { button = "left", double = false 
     returnByValue: true,
   }).catch(() => {});
   try {
-    await mouseMove(tabId, x, y);
+    await mouseMove(tabId, x, y, { timeoutMs });
     const clicks = double ? 2 : 1;
     for (let count = 1; count <= clicks; count += 1) {
       await sendCommand(tabId, "Input.dispatchMouseEvent", {
@@ -443,7 +449,7 @@ export async function mouseClick(tabId, x, y, { button = "left", double = false 
         button: btn,
         buttons: btnMask,
         clickCount: count,
-      });
+      }, { timeoutMs });
       await sendCommand(tabId, "Input.dispatchMouseEvent", {
         type: "mouseReleased",
         x,
@@ -451,7 +457,7 @@ export async function mouseClick(tabId, x, y, { button = "left", double = false 
         button: btn,
         buttons: 0,
         clickCount: count,
-      });
+      }, { timeoutMs });
     }
   } finally {
     await sendCommand(tabId, "Runtime.evaluate", {
@@ -461,21 +467,21 @@ export async function mouseClick(tabId, x, y, { button = "left", double = false 
   }
 }
 
-export async function mouseWheel(tabId, x, y, dx = 0, dy = 500) {
+export async function mouseWheel(tabId, x, y, dx = 0, dy = 500, { timeoutMs = 0 } = {}) {
   await sendCommand(tabId, "Input.dispatchMouseEvent", {
     type: "mouseWheel",
     x,
     y,
     deltaX: Number(dx || 0),
     deltaY: Number(dy || 0),
-  });
+  }, { timeoutMs });
 }
 
-export async function insertText(tabId, text) {
-  await sendCommand(tabId, "Input.insertText", { text: String(text ?? "") });
+export async function insertText(tabId, text, { timeoutMs = 0 } = {}) {
+  await sendCommand(tabId, "Input.insertText", { text: String(text ?? "") }, { timeoutMs });
 }
 
-export async function pressKey(tabId, keySpec) {
+export async function pressKey(tabId, keySpec, { timeoutMs = 0 } = {}) {
   const parsed = parseKeyCombo(keySpec);
   const base = {
     modifiers: parsed.modifiers,
@@ -489,11 +495,11 @@ export async function pressKey(tabId, keySpec) {
     type: parsed.text ? "keyDown" : "rawKeyDown",
     ...(parsed.text ? { text: parsed.text, unmodifiedText: parsed.text } : {}),
     ...(parsed.commands ? { commands: parsed.commands } : {}),
-  });
+  }, { timeoutMs });
   await sendCommand(tabId, "Input.dispatchKeyEvent", {
     ...base,
     type: "keyUp",
-  });
+  }, { timeoutMs });
 }
 
 function jpegDimensionsFromBase64(b64) {
@@ -562,39 +568,18 @@ export function withTimeout(promise, ms, label) {
   });
 }
 
-// Screenshot strategy (never steals user focus unexpectedly):
-// 1. If the tab's window is minimized, fail honestly with a hint (unless `focus: true`,
-//    in which case restore and focus the window first).
-// 2. If the tab is inside the dedicated Antigravity agent window and is not currently active
-//    in that window, activate it inside the agent window (without focusing the agent window,
-//    so the user's own window keeps focus).
-// 3. Otherwise (tab in a user window): if already active, capture directly; if inactive,
-//    try CDP Page.captureScreenshot directly once (5 s timeout), and only activate if `focus: true`.
-export async function captureScreenshot(
-  tabId,
-  { full = false, quality = 70, focus = false, agentWindowId = null } = {},
-) {
+// Screenshot: straight from the tab's surface, whether it is the active tab or a background one, in a window that is
+// covered or minimized — Chrome renders it for the capture without showing it (seen live in Chrome 158). Nothing
+// switches the user's tab or raises a window unless `focus: true` asks for exactly that.
+export async function captureScreenshot(tabId, { full = false, quality = 70, focus = false } = {}) {
   let tab = await chrome.tabs.get(tabId);
-  const win = await chrome.windows.get(tab.windowId);
-
-  if (win.state === "minimized") {
-    if (!focus) {
-      throw new Error(
-        `Cannot capture screenshot of tab ${tabId}: its browser window is minimized. Restore the window or pass focus: true.`,
-      );
-    }
-    await chrome.windows.update(tab.windowId, { state: "normal", focused: true });
-  }
-
-  const inAgentWindow = agentWindowId != null && tab.windowId === agentWindowId;
   if (focus) {
+    const win = await chrome.windows.get(tab.windowId);
     await chrome.tabs.update(tabId, { active: true });
-    await chrome.windows.update(tab.windowId, { focused: true });
-    await new Promise((r) => setTimeout(r, 120));
-    tab = await chrome.tabs.get(tabId);
-  } else if (!tab.active && inAgentWindow) {
-    // Activate inside the dedicated agent window without focusing it (user's window stays focused).
-    await chrome.tabs.update(tabId, { active: true });
+    await chrome.windows.update(tab.windowId, {
+      ...(win.state === "minimized" ? { state: "normal" } : {}),
+      focused: true,
+    });
     await new Promise((r) => setTimeout(r, 120));
     tab = await chrome.tabs.get(tabId);
   }
@@ -698,12 +683,16 @@ export async function captureScreenshot(
     }
   };
 
+  const hidden = !tab.active;
   try {
-    return await captureOnce(tab.active ? 15000 : 5000);
+    return await captureOnce(hidden ? limits.hiddenShotMs : limits.shotMs);
   } catch (err) {
-    if (!tab.active) {
-      throw new Error(
-        `Chrome could not capture a screenshot of background tab ${tabId} without activating it (${err.message}). Activate the tab first or pass focus: true.`,
+    if (err && err.code === "dialog") throw err;
+    if (hidden) {
+      throw new CdpError(
+        "page_busy",
+        `Chrome didn't render background tab ${tabId} for a screenshot (${err.message}). Take the shot again; if it ` +
+          "fails again, browser_act activate shows the tab in its window (it switches the user's tab: only then).",
       );
     }
     throw err;

@@ -59,7 +59,6 @@ sys.path.insert(0, os.path.join(PLUGIN, "hooks"))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import compat  # noqa: E402
-import agchat  # noqa: E402
 
 WINDOWS = os.name == "nt"
 HOME = os.path.expanduser("~")
@@ -665,7 +664,11 @@ class BrowserSession:
         self._next_cmd = 1
         self._pending: Dict[int, Tuple[threading.Event, List[Dict[str, Any]]]] = {}
 
-    def call(self, op: str, args: Dict[str, Any], timeout: float = DEFAULT_CALL_TIMEOUT) -> Dict[str, Any]:
+    def call(self, op: str, args: Dict[str, Any], timeout: float = DEFAULT_CALL_TIMEOUT,
+             owner: str = "", parent: str = "") -> Dict[str, Any]:
+        """`owner`: the agent that sent the command (its conversation / session id, "" unknown) — the extension keeps
+        each agent in its own tab and runs commands on different tabs side by side; `parent`: for a subagent, its
+        parent agent's id (it may go on in the parent's tab)."""
         ev = threading.Event()
         box: List[Dict[str, Any]] = []
         with self._lock:
@@ -674,7 +677,12 @@ class BrowserSession:
             self._pending[cmd_id] = (ev, box)
         try:
             # timeout_ms: the extension gives up a little earlier and says why (a dialog, a page that doesn't answer)
-            self.ws.send_json({"type": "cmd", "id": cmd_id, "op": op, "args": args, "timeout_ms": int(timeout * 1000)})
+            msg: Dict[str, Any] = {"type": "cmd", "id": cmd_id, "op": op, "args": args, "timeout_ms": int(timeout * 1000)}
+            if owner:
+                msg["owner"] = owner
+                if parent and parent != owner:
+                    msg["parent"] = parent
+            self.ws.send_json(msg)
         except OSError as e:
             with self._lock:
                 self._pending.pop(cmd_id, None)
@@ -720,6 +728,7 @@ class BrowserHub:
         self.pair_failures: Dict[str, List[float]] = {} # ip -> [timestamps]
         self.server: Optional[http.server.ThreadingHTTPServer] = None
         self.antigravity: Dict[str, Any] = detect_antigravity()
+        import agchat  # the side-panel chat: the hub's alone — a client command (page, act) doesn't load it
         self.chat = agchat.ChatManager(antigravity_fn=self.get_antigravity)
         self._monitor_stop = threading.Event()
         self._monitor_thread: Optional[threading.Thread] = None
@@ -1215,6 +1224,7 @@ class BrowserHub:
             timeout = DEFAULT_CALL_TIMEOUT
         if not op:
             return {"ok": False, "code": "failed", "error": "Missing op"}
+        owner, parent = clean_owner(body.get("owner")), clean_owner(body.get("parent"))
 
         sess, err_code, err_msg = self.resolve_browser(selector if isinstance(selector, str) else None)
         if sess is None:
@@ -1245,7 +1255,7 @@ class BrowserHub:
         elif op == "open":
             args.pop("force", None)
 
-        res = sess.call(op, args, timeout=timeout)
+        res = sess.call(op, args, timeout=timeout, owner=owner, parent=parent)
         out: Dict[str, Any] = {
             "ok": bool(res.get("ok")),
             "browser": browser_info,
@@ -2142,8 +2152,38 @@ def _save_screenshot(b64_data: str, bid: str, tab_id: Optional[int]) -> str:
     return path
 
 
+# A run inside another process (run_json: the MCP server, several calls at once on its threads): this thread's output
+# and the agent it runs for.
+_LOCAL = threading.local()
+
+
 def _emit_json(obj: Any) -> None:
-    print(json.dumps(obj, ensure_ascii=False))
+    text = json.dumps(obj, ensure_ascii=False)
+    sink = getattr(_LOCAL, "sink", None)
+    if sink is not None:
+        sink.append(text)
+    else:
+        print(text)
+
+
+def run_json(argv: List[str], owner: str = "", parent: str = "") -> Tuple[int, str, str]:
+    """`browser.py --json <argv>` inside the calling process — the MCP server runs every browser_* call this way, so an
+    agent's browser action doesn't start a new Python (~0.1 s each, more on Windows). Thread-safe: the output and the
+    caller (`owner`, `parent`, else this process's environment) are this thread's own. (exit code, JSON, error)."""
+    _LOCAL.sink, _LOCAL.owner, _LOCAL.parent = [], clean_owner(owner), clean_owner(parent)
+    err = ""
+    try:
+        code = main(["--json", *argv])
+    except SystemExit as e:  # argparse refused the arguments (it told stderr why)
+        code = e.code if isinstance(e.code, int) else EXIT_USER
+        err = f"browser.py: bad arguments: {' '.join(argv)}"
+    except Exception as e:  # a bug here must not take the caller down
+        code, err = EXIT_ERR, f"browser.py failed: {e!r}"
+    finally:
+        out = "\n".join(_LOCAL.sink)
+        _LOCAL.sink = None
+        _LOCAL.owner = _LOCAL.parent = ""
+    return int(code or 0), out, err
 
 
 # --------------------------------------------------------------------------- CLI command handlers
@@ -2339,6 +2379,61 @@ def cmd_forget(args: argparse.Namespace) -> int:
     return EXIT_USER
 
 
+def clean_owner(raw: Any) -> str:
+    """An owner id as the extension takes it: a short single-line string, "" for anything else."""
+    if not isinstance(raw, str):
+        return ""
+    return " ".join(raw.split())[:200]
+
+
+def caller_owner() -> str:
+    """Who is calling, so the extension keeps each agent in its own tab: AGP_BROWSER_OWNER (set by whoever knows
+    better: the MCP server, from the plugin's hook), else the Antigravity conversation of the agent's terminal, else
+    the Claude Code session; "" when none is known (the extension then shares one «last agent tab» among such
+    callers)."""
+    if getattr(_LOCAL, "owner", ""):
+        return _LOCAL.owner
+    for var, prefix in (("AGP_BROWSER_OWNER", ""), ("ANTIGRAVITY_CONVERSATION_ID", "ag:"),
+                        ("CLAUDE_CODE_SESSION_ID", "cc:")):
+        val = clean_owner(os.environ.get(var) or "")
+        if val:
+            return clean_owner(prefix + val)
+    return ""
+
+
+def _parent_conversation(cid: str) -> str:
+    """The parent of an Antigravity subagent's conversation, from Antigravity's own index ("" for a top-level one)."""
+    import sqlite3
+    for d in compat.data_dirs():
+        db = os.path.join(d, "conversation_summaries.db")
+        if not os.path.isfile(db):
+            continue
+        try:
+            con = sqlite3.connect(f"file:{db}?immutable=1", uri=True, timeout=1)
+            try:
+                row = con.execute("SELECT parent_conversation_id FROM conversation_summaries WHERE conversation_id = ?",
+                                  (cid,)).fetchone()
+            finally:
+                con.close()
+        except Exception:
+            continue
+        if row and isinstance(row[0], str) and row[0].strip():
+            return row[0].strip()
+    return ""
+
+
+def caller_parent() -> str:
+    """The calling subagent's parent agent (it may go on in the parent's tab): AGP_BROWSER_PARENT next to
+    AGP_BROWSER_OWNER, else — in an Antigravity subagent's terminal — its parent conversation; "" otherwise."""
+    if getattr(_LOCAL, "owner", ""):
+        return getattr(_LOCAL, "parent", "")
+    if clean_owner(os.environ.get("AGP_BROWSER_OWNER") or ""):
+        return clean_owner(os.environ.get("AGP_BROWSER_PARENT") or "")
+    cid = clean_owner(os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "")
+    parent = _parent_conversation(cid) if cid else ""
+    return clean_owner("ag:" + parent) if parent and parent != cid else ""
+
+
 def _do_call(
     browser: Optional[str],
     op: str,
@@ -2346,12 +2441,14 @@ def _do_call(
     timeout: float = DEFAULT_CALL_TIMEOUT,
 ) -> Dict[str, Any]:
     ensure_hub()
-    return api_request(
-        "POST",
-        "/api/call",
-        {"browser": browser, "op": op, "args": op_args, "timeout": timeout},
-        timeout=timeout + 5.0,
-    )
+    body: Dict[str, Any] = {"browser": browser, "op": op, "args": op_args, "timeout": timeout}
+    owner = caller_owner()
+    if owner:
+        body["owner"] = owner
+        parent = caller_parent()
+        if parent and parent != owner:
+            body["parent"] = parent
+    return api_request("POST", "/api/call", body, timeout=timeout + 5.0)
 
 
 def cmd_page(args: argparse.Namespace) -> int:
@@ -2456,7 +2553,8 @@ def cmd_page(args: argparse.Namespace) -> int:
         for t in data.get("tabs") or []:
             mark = "*" if t.get("active") else " "
             grp = " [agent]" if t.get("agent") else ""
-            print(f'{mark} {t.get("tabId")}  {t.get("url", "")}  "{t.get("title", "")}"{grp}')
+            whose = " [yours]" if t.get("mine") else (" [another agent's]" if t.get("otherAgent") else "")
+            print(f'{mark} {t.get("tabId")}  {t.get("url", "")}  "{t.get("title", "")}"{grp}{whose}')
     elif op == "console":
         for e in data.get("entries") or []:
             loc = f" ({e['url']}:{e['line']})" if e.get("url") else ""
@@ -2534,8 +2632,11 @@ def cmd_act(args: argparse.Namespace) -> int:
             return EXIT_USER
         if args.wait_timeout is not None:
             op_args["timeout"] = args.wait_timeout
-    elif op in ("back", "forward", "reload", "close", "activate"):
+    elif op in ("back", "forward", "reload", "close"):
         pass
+    elif op == "activate":
+        if args.focus:
+            op_args["focus"] = True
     elif op == "eval":
         op_args["expression"] = args.js
     elif op == "dialog":
@@ -2727,9 +2828,13 @@ def _build_parser() -> argparse.ArgumentParser:
     sp_wait.add_argument("--timeout", dest="wait_timeout", type=float, default=None)
     sp_wait.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
 
-    for simple in ("back", "forward", "reload", "close", "activate"):
+    for simple in ("back", "forward", "reload", "close"):
         sp_s = asub.add_parser(simple)
         sp_s.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+
+    sp_act = asub.add_parser("activate", help="Show the tab in its window (switches the user's tab: only when asked)")
+    sp_act.add_argument("--focus", action="store_true", help="Also bring Chrome's window to the front")
+    sp_act.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
 
     sp_dlg = asub.add_parser("dialog", help="Answer the tab's alert/confirm/prompt/«Leave site?»: dismiss unless --accept")
     sp_dlg.add_argument("--accept", action="store_true")

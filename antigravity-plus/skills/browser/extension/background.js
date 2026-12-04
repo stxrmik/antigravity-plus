@@ -3,6 +3,7 @@
 // via chat.js, enforces user controls / tab-group / approved-site boundaries, and
 // dispatches browser automation ops.
 
+import { AgentTabs, TabQueues, cleanOwner, pickTab, routeCommand } from "./agent_tabs.js";
 import * as cdp from "./cdp.js";
 import { createChatManager } from "./chat.js";
 import { createHubManager, selectHubUpdate } from "./hubs.js";
@@ -47,8 +48,11 @@ const PANEL_PORT_NAME = "agp-sidepanel";
 const MAX_ACTIONS = 20;
 const OPEN_TIMEOUT_MS = 20000;
 const OVERLAY_HOLD_MS = 8000;
+const MISSED_CLICK_NOTE =
+  "the real click didn't reach the element (it moved or something else took the click), so DOM events were used (untrusted)";
 const DOM_FALLBACK_NOTE =
-  "the tab is hidden (a background tab, or its window is covered or minimized), so DOM events were used (untrusted); pass focus to bring it to the front if the page ignores them";
+  "this background tab didn't take real input in time, so DOM events were used (untrusted); if the page ignores " +
+  "them, browser_act activate shows the tab in its window (it switches the user's tab: only then)";
 
 const RESTRICTED_PREFIXES = [
   "chrome://",
@@ -91,8 +95,10 @@ let state = {
 };
 
 let activeOps = 0;
-let queuedOps = 0;  // agent commands waiting in cmdQueue behind the running one
-let cmdQueue = Promise.resolve();
+let queuedOps = 0;  // agent commands queued or running in tabQueues
+const tabQueues = new TabQueues();  // one queue per tab: agents in different tabs don't wait for each other
+let agentTabs = new AgentTabs();  // which agent (owner) worked in which tab
+let windowLock = Promise.resolve();  // commands run side by side now: one Antigravity group / agent window at a time
 let selfUpdateWhy = "";  // why a newer folder isn't loaded yet: "busy" | "open" | "settle" | "tried" | ""
 let updateSeen = { version: "", at: 0 };
 let selfUpdateTimer = null;
@@ -288,10 +294,12 @@ const hubManager = createHubManager({
   onCommand: (_hubId, msg, sendReply) => {
     msg.receivedAt = Date.now();  // the hub's time limit runs from here, queue wait included
     if (msg.op === "tabs") {
-      runCommand(msg, sendReply).catch(() => {});
+      runCommand(msg, sendReply, null).catch(() => {});
     } else {
+      // The queue of the tab it is going to work in, picked now — before any command that arrives after it.
+      const route = routeCommand(msg, { agentTabs, lastAgentTabId: state.lastAgentTabId, queues: tabQueues });
       queuedOps += 1;
-      cmdQueue = cmdQueue.then(() => runCommand(msg, sendReply)).catch(() => {}).finally(() => {
+      tabQueues.run(route.key, () => runCommand(msg, sendReply, route)).finally(() => {
         queuedOps = Math.max(0, queuedOps - 1);
         if (queuedOps === 0) scheduleSelfUpdateCheck(1000);
       });
@@ -403,6 +411,7 @@ async function loadState() {
     ? await chrome.storage.session.get([
         "agentWindowId",
         "lastAgentTabId",
+        "agentTabs",
         "pausedTabs",
         "allowedTabs",
         "pendingPanelTabs",
@@ -433,6 +442,7 @@ async function loadState() {
   state.actions = Array.isArray(stored.actions) ? stored.actions.slice(0, MAX_ACTIONS) : [];
   state.agentWindowId = sessionStored.agentWindowId != null ? Number(sessionStored.agentWindowId) : null;
   state.lastAgentTabId = sessionStored.lastAgentTabId != null ? Number(sessionStored.lastAgentTabId) : null;
+  agentTabs = AgentTabs.from(sessionStored.agentTabs);
   pausedTabs.clear();
   if (Array.isArray(sessionStored.pausedTabs)) {
     for (const id of sessionStored.pausedTabs) {
@@ -455,6 +465,7 @@ async function saveSessionState() {
     await chrome.storage.session.set({
       agentWindowId: state.agentWindowId,
       lastAgentTabId: state.lastAgentTabId,
+      agentTabs: agentTabs.toJSON(),
       pausedTabs: Array.from(pausedTabs),
       allowedTabs: serializeAllowedTabs(),
       pendingPanelTabs: serializePendingTabs(pendingPanelTabs),
@@ -554,8 +565,21 @@ async function recordAction(op, tabId, url, ok, error) {
   if (state.actions.length > MAX_ACTIONS) {
     state.actions = state.actions.slice(0, MAX_ACTIONS);
   }
-  await saveState();
+  saveActionsSoon();
   broadcastState();
+}
+
+// The recent-actions log goes to storage at most once a second, and alone: it used to rewrite every setting after every
+// op, and the next op on the same tab waited for that write (the per-tab queue runs runCommand to its end).
+const ACTIONS_SAVE_MS = 1000;
+let actionsSaveTimer = null;
+
+function saveActionsSoon() {
+  if (actionsSaveTimer) return;
+  actionsSaveTimer = setTimeout(() => {
+    actionsSaveTimer = null;
+    chrome.storage.local.set({ actions: state.actions }).catch(() => {});
+  }, ACTIONS_SAVE_MS);
 }
 
 async function getAgentGroupIds() {
@@ -563,7 +587,19 @@ async function getAgentGroupIds() {
   return new Set(groups.map((g) => g.id));
 }
 
-async function ensureInAntigravityGroup(tab) {
+// Runs fn after the previous one: two agents' `open` at once would otherwise make two Antigravity groups in a window,
+// or two agent windows.
+function withWindowLock(fn) {
+  const run = windowLock.then(() => fn());
+  windowLock = run.catch(() => {});
+  return run;
+}
+
+function ensureInAntigravityGroup(tab) {
+  return withWindowLock(() => groupIntoAntigravity(tab));
+}
+
+async function groupIntoAntigravity(tab) {
   const existing = await chrome.tabGroups.query({
     windowId: tab.windowId,
     title: GROUP_TITLE,
@@ -737,7 +773,13 @@ async function ensureTabAllowed(tabId) {
   return tab;
 }
 
-async function resolveTargetTab(rawTabId) {
+function describeTabs(tabs, max = 4) {
+  const list = tabs.slice(0, max).map((t) => `${t.id} ${tabHostFromUrl(t.url || t.pendingUrl || "") || t.url || ""}`.trim());
+  return list.join(", ") + (tabs.length > max ? ", …" : "");
+}
+
+// The tab for a command without a tab id: the agent's own (ctx.owner), see agent_tabs.js pickTab.
+async function resolveTargetTab(rawTabId, ctx = {}) {
   if (rawTabId !== undefined && rawTabId !== null && rawTabId !== "") {
     return ensureTabAllowed(Number(rawTabId));
   }
@@ -752,26 +794,58 @@ async function resolveTargetTab(rawTabId) {
         : "No accessible tabs found.",
     );
   }
-  const lastMatch = state.lastAgentTabId != null ? candidates.find((t) => t.id === state.lastAgentTabId) : null;
-  const chosen = lastMatch || candidates.find((t) => t.active) || candidates[candidates.length - 1];
+  const owner = cleanOwner(ctx.owner);
+  let focusedWindowId = null;
+  if (owner) {
+    try {
+      const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
+      focusedWindowId = win && win.id != null ? win.id : null;
+    } catch (_err) {
+      // No normal window has had focus.
+    }
+  }
+  const picked = pickTab(candidates, {
+    owner,
+    parent: ctx.parent,
+    lastAgentTabId: state.lastAgentTabId,
+    agentTabs,
+    focusedWindowId,
+  });
+  if (!picked.tab) {
+    const others = candidates.filter((t) => picked.others.includes(t.id));
+    const free = candidates.filter((t) => !picked.others.includes(t.id));
+    throw new OpError(
+      "no_tab",
+      "No tab of yours yet: open a page (browser_act open) or pass tab." +
+        (others.length ? ` Other agents work in tab${others.length > 1 ? "s" : ""} ${describeTabs(others)}.` : "") +
+        (free.length ? ` Free: ${describeTabs(free)}.` : ""),
+    );
+  }
+  const chosen = picked.tab;
   if (pausedTabs.has(chosen.id)) {
     throw new OpError("not_allowed", "the user paused agents on this tab");
   }
   return chosen;
 }
 
-async function rememberAgentTab(tabId) {
+// After a command: the tab is now the owner's (and, for a caller that can't tell who it is, the browser's last agent
+// tab — the one its next command without a tab goes to) — unless another agent works there (AgentTabs.claim).
+async function rememberAgentTab(tabId, owner = "") {
   if (tabId == null) return;
+  const o = cleanOwner(owner);
+  if (agentTabs.claimedByOther(tabId, o)) return;
+  let changed = agentTabs.claim(o, tabId);
   try {
     const tab = await chrome.tabs.get(Number(tabId));
     const groupIds = await getAgentGroupIds();
-    if (groupIds.has(tab.groupId) && state.lastAgentTabId !== tab.id) {
+    if (!o && groupIds.has(tab.groupId) && state.lastAgentTabId !== tab.id) {
       state.lastAgentTabId = tab.id;
-      await saveSessionState();
+      changed = true;
     }
   } catch (_err) {
-    // Tab may have closed.
+    changed = agentTabs.forgetTab(tabId) || changed;  // Tab may have closed.
   }
+  if (changed) await saveSessionState();
 }
 
 async function getActiveChatWindowId() {
@@ -791,7 +865,11 @@ async function getActiveChatWindowId() {
   return null;
 }
 
-async function getTargetWindowForTabMode(focus) {
+function getTargetWindowForTabMode(focus) {
+  return withWindowLock(() => targetWindowForTabMode(focus));
+}
+
+async function targetWindowForTabMode(focus) {
   const chatWinId = await getActiveChatWindowId();
   if (chatWinId != null) {
     return { windowId: chatWinId, created: false, initialTabId: null };
@@ -824,7 +902,11 @@ async function getTargetWindowForTabMode(focus) {
   return { windowId: win.id, created: true, initialTabId };
 }
 
-async function getOrCreateAgentWindow(focus) {
+function getOrCreateAgentWindow(focus) {
+  return withWindowLock(() => agentWindow(focus));
+}
+
+async function agentWindow(focus) {
   if (state.agentWindowId != null) {
     try {
       const existing = await chrome.windows.get(state.agentWindowId);
@@ -955,7 +1037,38 @@ async function resolveCoordinates(tabId, args) {
   throw new OpError("failed", "Either ref or x,y coordinates must be provided.");
 }
 
-async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
+function tabResult(tab, extra = {}) {
+  return {
+    data: { tabId: tab.id, url: tab.url || "", title: tab.title || "", ...extra },
+    tabId: tab.id,
+    url: tab.url || "",
+    title: tab.title || "",
+  };
+}
+
+// Real input (CDP: trusted events) works in a background tab and a minimized window too — no need to show the tab.
+// In a hidden tab each event gets a short limit; if Chrome doesn't deliver it there in time, `dom()` (DOM events,
+// untrusted) does the job instead. A page that runs no script at all, or shows a dialog, fails as it is.
+// Hidden = what Chrome shows, not what the page says: focus emulation (cdp.js) makes every attached page say "visible".
+async function realInput(tab, real, dom) {
+  let hidden = !tab.active;
+  if (!hidden && tab.windowId != null) {
+    const win = await chrome.windows.get(tab.windowId).catch(() => null);
+    hidden = Boolean(win && win.state === "minimized");
+  }
+  if (!hidden) return real(0);
+  try {
+    return await real(cdp.limits.hiddenInputMs);
+  } catch (err) {
+    const inputStuck = err && err.code === "page_busy" && String(err.method || "").startsWith("Input.");
+    if (!inputStuck || cdp.getOpenDialog(tab.id)) throw err;
+    return dom();
+  }
+}
+
+// ctx: { owner: who sent the command ("" unknown), parent: a subagent's parent agent, route: routeCommand()'s answer
+// (agent_tabs.js) }.
+async function dispatchOp(op, args, onTabActive = null, budgetMs = 0, ctx = {}) {
   if (!state.allowed) {
     throw new OpError(
       "not_allowed",
@@ -972,6 +1085,8 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
     case "tabs": {
       const groupIds = await getAgentGroupIds();
       const allTabs = await chrome.tabs.query({});
+      const owner = cleanOwner(ctx.owner);
+      const own = agentTabs.lastTab(owner);
       const tabs = [];
       for (const t of allTabs) {
         const isAgent = groupIds.has(t.groupId);
@@ -985,6 +1100,8 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
           title: t.title || "",
           active: Boolean(t.active),
           agent: isAgent,
+          ...(own === t.id ? { mine: true } : {}),
+          ...(agentTabs.claimedByOther(t.id, owner) ? { otherAgent: true } : {}),
         });
       }
       return { data: { tabs }, tabId: null, url: "" };
@@ -998,8 +1115,11 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
       if (isRestrictedUrl(targetUrl)) {
         throw new OpError("not_allowed", `Cannot open restricted browser or extension URL (${targetUrl}).`);
       }
+      // The page opens in the background: the user's tab stays as it is and no window is raised, unless `focus`.
+      // Agents read, click and take screenshots in a background tab just as well.
       const focus = Boolean(args.focus);
-      const background = Boolean(args.background);
+      const owner = cleanOwner(ctx.owner);
+      const route = ctx.route || {};
       const hasExplicitTab = args.tabId != null && args.tabId !== "";
       let tab = null;
       let prevUrl = "about:blank";
@@ -1011,22 +1131,29 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
         if (open) throw cdp.dialogError(tab.id, open, `before going to ${targetUrl}`);
         prevUrl = tab.url || "";
         await cdp.ensureAttached(tab.id);
-      } else if (!args.newTab && state.lastAgentTabId != null) {
-        try {
-          const candidate = await chrome.tabs.get(state.lastAgentTabId);
-          const groupIds = await getAgentGroupIds();
-          const candUrl = (candidate && (candidate.url || candidate.pendingUrl)) || "";
-          if (candidate && cdp.getOpenDialog(candidate.id)) {
-            skipped = candidate.id;  // it waits on a dialog: the page goes to a new tab, the dialog stays for the user
-          } else if (candidate && groupIds.has(candidate.groupId) && !isRestrictedUrl(candUrl) && !pausedTabs.has(candidate.id)) {
-            await cdp.ensureAttached(candidate.id);
-            tab = candidate;
-            prevUrl = candUrl;
+      } else if (!args.newTab && !route.newTab) {
+        // Reuse the agent's own tab (a caller that can't tell who it is: the browser's last agent tab, unless another
+        // agent works there now).
+        const reuseId = owner ? agentTabs.lastTab(owner) : state.lastAgentTabId;
+        if (reuseId != null && (owner || !agentTabs.claimedByOther(reuseId, ""))) {
+          try {
+            const candidate = await chrome.tabs.get(reuseId);
+            const groupIds = await getAgentGroupIds();
+            const candUrl = (candidate && (candidate.url || candidate.pendingUrl)) || "";
+            if (candidate && cdp.getOpenDialog(candidate.id)) {
+              skipped = candidate.id;  // it waits on a dialog: the page goes to a new tab, the dialog stays for the user
+            } else if (candidate && groupIds.has(candidate.groupId) && !isRestrictedUrl(candUrl) && !pausedTabs.has(candidate.id)) {
+              await cdp.ensureAttached(candidate.id);
+              tab = candidate;
+              prevUrl = candUrl;
+            }
+          } catch (_err) {
+            tab = null;
+            if (agentTabs.forgetTab(reuseId) || state.lastAgentTabId === reuseId) {
+              if (state.lastAgentTabId === reuseId) state.lastAgentTabId = null;
+              await saveSessionState();
+            }
           }
-        } catch (_err) {
-          tab = null;
-          state.lastAgentTabId = null;
-          await saveSessionState();
         }
       }
 
@@ -1035,14 +1162,19 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
         const winInfo = useSeparateWindow
           ? await getOrCreateAgentWindow(focus)
           : await getTargetWindowForTabMode(focus);
-        const makeActive = focus || !background;
         if (winInfo.created && winInfo.initialTabId != null) {
           tab = await chrome.tabs.get(winInfo.initialTabId);
         } else {
+          // The separate agent window shows the newest page, unless the user is working in that window right now.
+          let showInAgentWindow = false;
+          if (useSeparateWindow) {
+            const win = await chrome.windows.get(winInfo.windowId).catch(() => null);
+            showInAgentWindow = Boolean(win && !win.focused);
+          }
           tab = await chrome.tabs.create({
             windowId: winInfo.windowId,
             url: "about:blank",
-            active: makeActive,
+            active: focus || showInAgentWindow,
           });
         }
         await ensureInAntigravityGroup(tab);
@@ -1055,15 +1187,9 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
         prevUrl,
         timeoutMs: OPEN_TIMEOUT_MS,
       });
-      const shouldActivate =
-        focus ||
-        (!background && (
-          tab.windowId === state.agentWindowId ||
-          (state.openMode !== "window" && !hasExplicitTab)
-        ));
       await chrome.tabs.update(tab.id, {
         url: targetUrl,
-        ...(shouldActivate ? { active: true } : {}),
+        ...(focus ? { active: true } : {}),
       });
       if (focus && tab.windowId != null) {
         const win = await chrome.windows.get(tab.windowId);
@@ -1086,16 +1212,21 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
       } catch (_err) {
         throw new OpError("no_tab", `Tab ${tab.id} was closed while loading ${targetUrl}.`);
       }
-      await rememberAgentTab(finalTab.id);
+      await rememberAgentTab(finalTab.id, owner);
+      let note = "";
+      if (skipped != null) {
+        note = `tab ${skipped} shows a dialog (browser_act dialog with tab ${skipped} answers it), so this opened in a new tab`;
+      } else if (route.busyTab != null && route.busyTab !== finalTab.id) {
+        note = `tab ${route.busyTab} is busy with another command (another agent's), so this opened in a new tab; ` +
+          `pass tab ${finalTab.id} in your next calls`;
+      }
       return {
         data: {
           tabId: finalTab.id,
           url: finalTab.url || targetUrl,
           title: finalTab.title || "",
           status: loadStatus,
-          ...(skipped != null
-            ? { note: `tab ${skipped} shows a dialog (browser_act dialog with tab ${skipped} answers it), so this opened in a new tab` }
-            : {}),
+          ...(note ? { note } : {}),
         },
         tabId: finalTab.id,
         url: finalTab.url || targetUrl,
@@ -1104,11 +1235,11 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
     }
 
     case "close": {
-      const tab = await resolveTargetTab(args.tabId);
+      const tab = await resolveTargetTab(args.tabId, ctx);
       await cdp.detachTab(tab.id);
       cdp.clearTabData(tab.id);
-      if (state.lastAgentTabId === tab.id) {
-        state.lastAgentTabId = null;
+      if (agentTabs.forgetTab(tab.id) || state.lastAgentTabId === tab.id) {
+        if (state.lastAgentTabId === tab.id) state.lastAgentTabId = null;
         await saveSessionState();
       }
       await chrome.tabs.remove(tab.id);
@@ -1121,9 +1252,11 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
     }
 
     case "activate": {
-      const tab = await resolveTargetTab(args.tabId);
+      // Shows the tab in its window. Raising the window too (focus) is for the user's explicit request only: on
+      // Windows another app keeps the focus and Chrome just flashes on the taskbar.
+      const tab = await resolveTargetTab(args.tabId, ctx);
       await chrome.tabs.update(tab.id, { active: true });
-      if (tab.windowId != null) {
+      if (args.focus && tab.windowId != null) {
         const win = await chrome.windows.get(tab.windowId);
         await chrome.windows.update(tab.windowId, {
           ...(win.state === "minimized" ? { state: "normal" } : {}),
@@ -1141,7 +1274,7 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
     case "back":
     case "forward":
     case "reload": {
-      const tab = await resolveTargetTab(args.tabId);
+      const tab = await resolveTargetTab(args.tabId, ctx);
       const open = cdp.getOpenDialog(tab.id);
       if (open) throw cdp.dialogError(tab.id, open);
       await cdp.ensureAttached(tab.id).catch(() => {});  // its dialog events say why a navigation stalls
@@ -1175,7 +1308,7 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
     }
 
     case "snapshot": {
-      const tab = await resolveTargetTab(args.tabId);
+      const tab = await resolveTargetTab(args.tabId, ctx);
       await cdp.ensureAttached(tab.id);
       const data = await execInTopFrame(tab.id, collectSnapshot, [{
         mode: args.mode === "text" ? "text" : "tree",
@@ -1192,7 +1325,7 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
     }
 
     case "screenshot": {
-      const tab = await resolveTargetTab(args.tabId);
+      const tab = await resolveTargetTab(args.tabId, ctx);
       screenshotInFlightTabs.add(tab.id);
       let shot;
       try {
@@ -1202,7 +1335,6 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
           full: Boolean(args.full),
           quality: args.quality || 70,
           focus: Boolean(args.focus),
-          agentWindowId: state.agentWindowId,
         });
       } finally {
         screenshotInFlightTabs.delete(tab.id);
@@ -1217,12 +1349,10 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
     }
 
     case "click": {
-      const tab = await resolveTargetTab(args.tabId);
+      const tab = await resolveTargetTab(args.tabId, ctx);
       const button = args.button === "right" ? "right" : "left";
       const dbl = Boolean(args.double);
-      const hidden = (await cdp.getVisibilityState(tab.id)) !== "visible";
-
-      if (hidden) {
+      const viaDom = async (note) => {
         const res = await execInTopFrame(tab.id, domClick, [{
           ref: args.ref || "",
           x: args.x,
@@ -1233,26 +1363,14 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
         if (!res || !res.ok) {
           throw new OpError("failed", (res && res.error) || "DOM click failed.");
         }
-        return {
-          data: {
-            tabId: tab.id,
-            url: tab.url || "",
-            title: tab.title || "",
-            x: res.x,
-            y: res.y,
-            input: "dom",
-            note: DOM_FALLBACK_NOTE,
-          },
-          tabId: tab.id,
-          url: tab.url || "",
-          title: tab.title || "",
-        };
-      }
-
-      const { x, y } = await resolveCoordinates(tab.id, args);
-      if (args.ref) {
-        const armed = await execInTopFrame(tab.id, armClickProbe, [args.ref, button]).catch(() => null);
-        await cdp.mouseClick(tab.id, x, y, { button, double: dbl });
+        return tabResult(tab, { x: res.x, y: res.y, input: "dom", note });
+      };
+      return realInput(tab, async (timeoutMs) => {
+        const { x, y } = await resolveCoordinates(tab.id, args);
+        const armed = args.ref
+          ? await execInTopFrame(tab.id, armClickProbe, [args.ref, button]).catch(() => null)
+          : null;
+        await cdp.mouseClick(tab.id, x, y, { button, double: dbl, timeoutMs });
         if (armed && armed.ok) {
           let probe = { hit: true, covered: false, elRemoved: false, disabled: false };
           try {
@@ -1261,81 +1379,43 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
             probe = { hit: true, covered: false, elRemoved: false, disabled: false };
           }
           if (probe && !probe.hit && !probe.elRemoved && !probe.disabled) {
-            const fallback = await execInTopFrame(tab.id, domClick, [{
-              ref: args.ref,
-              button,
-              double: dbl,
-            }]);
-            if (!fallback || !fallback.ok) {
-              throw new OpError("failed", (fallback && fallback.error) || "DOM click fallback failed.");
-            }
-            const note = probe.covered
-              ? "element was covered by an overlay at its center, so DOM events were used (untrusted); pass focus or dismiss the overlay if the page ignores them"
-              : DOM_FALLBACK_NOTE;
-            return {
-              data: {
-                tabId: tab.id,
-                url: tab.url || "",
-                title: tab.title || "",
-                x: fallback.x,
-                y: fallback.y,
-                input: "dom",
-                note,
-              },
-              tabId: tab.id,
-              url: tab.url || "",
-              title: tab.title || "",
-            };
+            return viaDom(probe.covered
+              ? "element was covered by an overlay at its center, so DOM events were used (untrusted); dismiss the overlay if the page ignores them"
+              : MISSED_CLICK_NOTE);
           }
         }
-      } else {
-        await cdp.mouseClick(tab.id, x, y, { button, double: dbl });
-      }
-      return {
-        data: { tabId: tab.id, url: tab.url || "", title: tab.title || "", x, y, input: "cdp" },
-        tabId: tab.id,
-        url: tab.url || "",
-        title: tab.title || "",
-      };
+        return tabResult(tab, { x, y, input: "cdp" });
+      }, () => viaDom(DOM_FALLBACK_NOTE));
     }
 
     case "hover": {
-      const tab = await resolveTargetTab(args.tabId);
-      const hidden = (await cdp.getVisibilityState(tab.id)) !== "visible";
-      if (hidden) {
+      const tab = await resolveTargetTab(args.tabId, ctx);
+      return realInput(tab, async (timeoutMs) => {
+        const { x, y } = await resolveCoordinates(tab.id, args);
+        await cdp.mouseMove(tab.id, x, y, { timeoutMs });
+        return tabResult(tab, { x, y, input: "cdp" });
+      }, async () => {
         const res = await execInTopFrame(tab.id, domHover, [{ ref: args.ref || "", x: args.x, y: args.y }]);
         if (!res || !res.ok) {
           throw new OpError("failed", (res && res.error) || "DOM hover failed.");
         }
-        return {
-          data: {
-            tabId: tab.id,
-            url: tab.url || "",
-            title: tab.title || "",
-            x: res.x,
-            y: res.y,
-            input: "dom",
-            note: DOM_FALLBACK_NOTE,
-          },
-          tabId: tab.id,
-          url: tab.url || "",
-          title: tab.title || "",
-        };
-      }
-      const { x, y } = await resolveCoordinates(tab.id, args);
-      await cdp.mouseMove(tab.id, x, y);
-      return {
-        data: { tabId: tab.id, url: tab.url || "", title: tab.title || "", x, y, input: "cdp" },
-        tabId: tab.id,
-        url: tab.url || "",
-        title: tab.title || "",
-      };
+        return tabResult(tab, { x: res.x, y: res.y, input: "dom", note: DOM_FALLBACK_NOTE });
+      });
     }
 
     case "type": {
-      const tab = await resolveTargetTab(args.tabId);
-      const hidden = (await cdp.getVisibilityState(tab.id)) !== "visible";
-      if (hidden) {
+      const tab = await resolveTargetTab(args.tabId, ctx);
+      return realInput(tab, async (timeoutMs) => {
+        if (args.ref) {
+          const { x, y } = await resolveCoordinates(tab.id, { ref: args.ref });
+          await cdp.mouseClick(tab.id, x, y, { button: "left", double: false, timeoutMs });
+        }
+        await cdp.insertText(tab.id, args.text ?? "", { timeoutMs });
+        if (args.submit) {
+          await cdp.pressKey(tab.id, "Enter", { timeoutMs });
+        }
+        return tabResult(tab, { typed: String(args.text ?? "").length, input: "cdp" });
+      }, async () => {
         const res = await execInTopFrame(tab.id, domType, [{
           ref: args.ref || "",
           text: args.text ?? "",
@@ -1344,116 +1424,46 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
         if (!res || !res.ok) {
           throw new OpError("failed", (res && res.error) || "DOM type failed.");
         }
-        return {
-          data: {
-            tabId: tab.id,
-            url: tab.url || "",
-            title: tab.title || "",
-            typed: res.typed,
-            input: "dom",
-            note: DOM_FALLBACK_NOTE,
-          },
-          tabId: tab.id,
-          url: tab.url || "",
-          title: tab.title || "",
-        };
-      }
-      if (args.ref) {
-        const { x, y } = await resolveCoordinates(tab.id, { ref: args.ref });
-        await cdp.mouseClick(tab.id, x, y, { button: "left", double: false });
-      }
-      await cdp.insertText(tab.id, args.text ?? "");
-      if (args.submit) {
-        await cdp.pressKey(tab.id, "Enter");
-      }
-      return {
-        data: {
-          tabId: tab.id,
-          url: tab.url || "",
-          title: tab.title || "",
-          typed: String(args.text ?? "").length,
-          input: "cdp",
-        },
-        tabId: tab.id,
-        url: tab.url || "",
-        title: tab.title || "",
-      };
+        return tabResult(tab, { typed: res.typed, input: "dom", note: DOM_FALLBACK_NOTE });
+      });
     }
 
     case "key": {
-      const tab = await resolveTargetTab(args.tabId);
-      const hidden = (await cdp.getVisibilityState(tab.id)) !== "visible";
-      if (hidden) {
-        const parsed = parseKeyCombo(args.keys);
-        const res = await execInTopFrame(tab.id, domKey, [parsed]);
+      const tab = await resolveTargetTab(args.tabId, ctx);
+      const keys = String(args.keys || "");
+      return realInput(tab, async (timeoutMs) => {
+        await cdp.pressKey(tab.id, args.keys, { timeoutMs });
+        return tabResult(tab, { keys, input: "cdp" });
+      }, async () => {
+        const res = await execInTopFrame(tab.id, domKey, [parseKeyCombo(args.keys)]);
         if (!res || !res.ok) {
           throw new OpError("failed", (res && res.error) || "DOM key failed.");
         }
-        return {
-          data: {
-            tabId: tab.id,
-            url: tab.url || "",
-            title: tab.title || "",
-            keys: String(args.keys || ""),
-            input: "dom",
-            note: DOM_FALLBACK_NOTE,
-          },
-          tabId: tab.id,
-          url: tab.url || "",
-          title: tab.title || "",
-        };
-      }
-      await cdp.pressKey(tab.id, args.keys);
-      return {
-        data: { tabId: tab.id, url: tab.url || "", title: tab.title || "", keys: String(args.keys || ""), input: "cdp" },
-        tabId: tab.id,
-        url: tab.url || "",
-        title: tab.title || "",
-      };
+        return tabResult(tab, { keys, input: "dom", note: DOM_FALLBACK_NOTE });
+      });
     }
 
     case "scroll": {
-      const tab = await resolveTargetTab(args.tabId);
+      const tab = await resolveTargetTab(args.tabId, ctx);
       const dx = Number(args.dx || 0);
       const dy = args.dy != null ? Number(args.dy) : (dx === 0 ? 500 : 0);
-      const hidden = (await cdp.getVisibilityState(tab.id)) !== "visible";
-      if (hidden) {
+      return realInput(tab, async (timeoutMs) => {
+        const coords = args.ref
+          ? await resolveCoordinates(tab.id, { ref: args.ref })
+          : await execInTopFrame(tab.id, getViewportCenter, []);
+        await cdp.mouseWheel(tab.id, coords.x, coords.y, dx, dy, { timeoutMs });
+        return tabResult(tab, { dx, dy, input: "cdp" });
+      }, async () => {
         const res = await execInTopFrame(tab.id, domScroll, [{ ref: args.ref || "", dx, dy }]);
         if (!res || !res.ok) {
           throw new OpError("failed", (res && res.error) || "DOM scroll failed.");
         }
-        return {
-          data: {
-            tabId: tab.id,
-            url: tab.url || "",
-            title: tab.title || "",
-            dx,
-            dy,
-            input: "dom",
-            note: DOM_FALLBACK_NOTE,
-          },
-          tabId: tab.id,
-          url: tab.url || "",
-          title: tab.title || "",
-        };
-      }
-      let coords;
-      if (args.ref) {
-        coords = await resolveCoordinates(tab.id, { ref: args.ref });
-      } else {
-        coords = await execInTopFrame(tab.id, getViewportCenter, []);
-      }
-      await cdp.mouseWheel(tab.id, coords.x, coords.y, dx, dy);
-      return {
-        data: { tabId: tab.id, url: tab.url || "", title: tab.title || "", dx, dy, input: "cdp" },
-        tabId: tab.id,
-        url: tab.url || "",
-        title: tab.title || "",
-      };
+        return tabResult(tab, { dx, dy, input: "dom", note: DOM_FALLBACK_NOTE });
+      });
     }
 
     case "select": {
-      const tab = await resolveTargetTab(args.tabId);
+      const tab = await resolveTargetTab(args.tabId, ctx);
       await cdp.ensureAttached(tab.id);
       const res = await execInTopFrame(tab.id, selectOption, [args.ref, args.value]);
       if (!res || !res.ok) {
@@ -1468,7 +1478,7 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
     }
 
     case "wait": {
-      const tab = await resolveTargetTab(args.tabId);
+      const tab = await resolveTargetTab(args.tabId, ctx);
       markActive(tab);
       const timeoutMs = Math.max(100, Math.min(60000, Number(args.timeout || 10000)));
       if (args.ms != null) {
@@ -1524,7 +1534,7 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
     }
 
     case "console": {
-      const tab = await resolveTargetTab(args.tabId);
+      const tab = await resolveTargetTab(args.tabId, ctx);
       await cdp.ensureAttached(tab.id);
       const entries = cdp.getConsoleEntries(tab.id, {
         errors: Boolean(args.errors),
@@ -1539,7 +1549,7 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
     }
 
     case "network": {
-      const tab = await resolveTargetTab(args.tabId);
+      const tab = await resolveTargetTab(args.tabId, ctx);
       await cdp.ensureAttached(tab.id);
       const entries = cdp.getNetworkEntries(tab.id, {
         limit: args.limit || 50,
@@ -1557,7 +1567,7 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
         const check = checkJsAllowed(state.jsMode, state.jsSites, "");
         throw new OpError("not_allowed", check.error);
       }
-      const tab = await resolveTargetTab(args.tabId);
+      const tab = await resolveTargetTab(args.tabId, ctx);
       const jsCheck = checkJsAllowed(state.jsMode, state.jsSites, tab.url || "");
       if (!jsCheck.allowed) {
         throw new OpError("not_allowed", jsCheck.error);
@@ -1574,7 +1584,7 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0) {
     }
 
     case "dialog": {
-      const tab = await resolveTargetTab(args.tabId);
+      const tab = await resolveTargetTab(args.tabId, ctx);
       markActive(tab);
       const accept = Boolean(args.accept);
       const answered = await cdp.handleDialog(tab.id, { accept, text: args.text });
@@ -1606,9 +1616,9 @@ function opBudgetMs(msg) {
 }
 
 // Why an op ran out of time: a dialog in one of its tabs, a tab that doesn't answer, or just slow.
-async function stuckOpError(op, args, markedTabs) {
+async function stuckOpError(op, args, markedTabs, routeTab = null) {
   const ids = [];
-  for (const id of [args.tabId, ...markedTabs, state.lastAgentTabId]) {
+  for (const id of [args.tabId, ...markedTabs, routeTab]) {
     const n = id != null && id !== "" ? Number(id) : NaN;
     if (Number.isFinite(n) && !ids.includes(n)) ids.push(n);
   }
@@ -1641,10 +1651,13 @@ async function stuckOpError(op, args, markedTabs) {
   return new OpError("timeout", `${op} didn't finish in time${answers ? ` (tab ${id} answers)` : ""}; try again with a longer timeout.`);
 }
 
-async function runCommand(msg, sendReply) {
+async function runCommand(msg, sendReply, route = null) {
   const id = msg.id;
   const op = String(msg.op || "");
   const args = (msg.args && typeof msg.args === "object") ? msg.args : {};
+  const owner = cleanOwner(msg.owner);
+  const ctx = { owner, parent: owner ? cleanOwner(msg.parent) : "", route };
+  const routeTab = route && /^tab:/.test(route.key) ? Number(route.key.slice(4)) : null;
 
   activeOps += 1;
   updateBadge();
@@ -1668,7 +1681,7 @@ async function runCommand(msg, sendReply) {
     if (budgetMs !== null && budgetMs <= 0) {
       throw new OpError("timeout", `${op} waited too long behind the browser's previous command; the hub has given up on it.`);
     }
-    const work = dispatchOp(op, args, onTabActive, budgetMs || 0);
+    const work = dispatchOp(op, args, onTabActive, budgetMs || 0, ctx);
     work.catch(() => {});  // after its deadline nobody awaits it
     const res = budgetMs === null ? await work : await Promise.race([
       work,
@@ -1677,12 +1690,12 @@ async function runCommand(msg, sendReply) {
       }),
     ]);
     if (res === OP_DEADLINE) {
-      throw await stuckOpError(op, args, markedTabs);
+      throw await stuckOpError(op, args, markedTabs, routeTab);
     }
     tabId = res.tabId;
     url = res.url;
-    if (op !== "close" && tabId != null) {
-      await rememberAgentTab(tabId);
+    if (op !== "close" && op !== "tabs" && tabId != null) {
+      await rememberAgentTab(tabId, owner);
       onTabActive(tabId);
     }
     sendReply({ type: "result", id, ok: true, data: res.data });
@@ -2269,6 +2282,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     }
     if (state.lastAgentTabId === tabId) {
       state.lastAgentTabId = null;
+      sessionChanged = true;
+    }
+    if (agentTabs.forgetTab(tabId)) {
       sessionChanged = true;
     }
     if (sessionChanged) {

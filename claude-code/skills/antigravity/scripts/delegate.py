@@ -2138,6 +2138,32 @@ def outcome(text: str, code: Optional[int] = None, line: str = "") -> str:
     return lines[-1][:120] if lines else ""
 
 
+CD_PREFIX = re.compile(r"""^cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*&&\s*""")
+
+
+def strip_own_cd(line: str, task: Optional[dict]) -> str:
+    """Drop a leading `cd "<the task's own folder>" && ` (the agent adds it to almost every command); a cd into
+    another folder stays."""
+    m = CD_PREFIX.match(line)
+    if not m or not task:
+        return line
+    target = os.path.normcase(os.path.realpath(m.group(1) or m.group(2) or m.group(3)))
+    own = {os.path.normcase(os.path.realpath(str(task[k]))) for k in ("cwd", "root") if task.get(k)}
+    return line[m.end():] if target in own and line[m.end():].strip() else line
+
+
+def command_lines(commands: List[dict], task: Optional[dict] = None, limit: int = 10) -> List[str]:
+    """The «Commands it ran» entries: the last `limit`, plus every earlier failed one; own-folder `cd` dropped."""
+    def failed(c: dict) -> bool:
+        return isinstance(c.get("code"), int) and c["code"] != 0 and not (c.get("out") == "no matches" and c["code"] == 1)
+    tail = commands[-limit:]
+    keep = [c for c in commands[:-limit] if failed(c)] + tail
+    lines = [format_command(dict(c, line=strip_own_cd(c["line"], task))) for c in keep]
+    if len(commands) > len(keep):
+        lines.append(f"  ({len(commands) - len(keep)} earlier commands not shown)")
+    return lines
+
+
 def format_command(c: dict) -> str:
     """Format one command entry for «Commands it ran» (Desktop and CLI)."""
     code = c.get("code")
@@ -2472,10 +2498,7 @@ def render(ls: LS, task: dict, state: str, info: dict, full: bool = False,
                          + ", ".join(extra[:12]) + (" …" if len(extra) > 12 else ""))
     if commands:
         lines += ["", "Commands it ran (exit code):"]
-        for c in commands[-10:]:
-            lines.append(format_command(c))
-        if len(commands) > 10:
-            lines.append(f"  ({len(commands) - 10} earlier commands not shown)")
+        lines += command_lines(commands, task)
     running_bg = [b for b in background_commands(steps[turn:], turn) if b["running"]]
     if running_bg:
         pids = command_pids([b["line"] for b in running_bg], ls.pid) if state != "done" else {}
@@ -3955,7 +3978,8 @@ def cmd_diff(a) -> int:
                                          "/dev/null" if f["kind"] == "D" else "b/" + f["rel"], lineterm="", n=3))
     if len(out) > a.max_lines:
         cut = len(out) - a.max_lines
-        out = out[:a.max_lines] + [f"… {cut} more lines — narrow it with paths, or --max-lines {len(out)}"]
+        out = out[:a.max_lines] + [f"… {cut} more lines cut. See more: `diff {a.id} --stat` (files), `diff {a.id} <paths>` "
+                                   f"(just those), or `--max-lines {len(out)}`"]
     print("\n".join(out))
     if outside and not a.paths:
         shown_out = ", ".join(outside[:10]) + (f" … and {len(outside) - 10} more" if len(outside) > 10 else "")
@@ -4442,7 +4466,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--stat", action="store_true")
     p.add_argument("--all-changes", action="store_true",
                    help="for CLI tasks: include all changes in the folder since the task started, not only files touched by the agent's tools")
-    p.add_argument("--max-lines", type=int, default=600)
+    p.add_argument("--max-lines", type=int, default=300, help="cut the diff after N lines (default: %(default)s)")
     p.add_argument("--via", choices=VIAS, help=via_help)
     p = sub.add_parser("send", help="a follow-up message in the same conversation")
     p.add_argument("id")

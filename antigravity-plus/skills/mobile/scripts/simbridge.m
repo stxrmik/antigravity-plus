@@ -10,6 +10,10 @@
 //   simbridge DEVELOPER_DIR UDID swipe X1 Y1 X2 Y2 [MS] [EDGE]  EDGE: 1 left, 2 right, 3 top, 4 bottom (system gestures)
 //   simbridge DEVELOPER_DIR UDID ui                             the accessibility tree of the frontmost app, as JSON
 //   simbridge DEVELOPER_DIR UDID settext X Y TEXT               X, Y: a point (in points) inside a text field
+//   simbridge DEVELOPER_DIR UDID settle QUIET_MS UNTIL_MS [PID] [moved]
+//                                    until the screen has drawn no frame for QUIET_MS (but a text cursor's blinks) and
+//                                    an app shows elements (PID: that app; moved: only after a first frame) — at the
+//                                    latest at UNTIL_MS (Unix time in ms). Prints JSON.
 //
 // Text goes in through accessibility, the way VoiceOver's dictation does: it works with any language and keyboard
 // layout. Hardware keys and buttons are not sent: on Xcode 27 the simulator ignores them from an outside process.
@@ -23,6 +27,8 @@
 #import <objc/message.h>
 #import <dlfcn.h>
 #import <malloc/malloc.h>
+#import <os/lock.h>
+#import <time.h>
 
 typedef unsigned char *(*MouseFn)(CGPoint *first, CGPoint *second, unsigned int target, unsigned long type,
                                   unsigned long edge, double width, double height);
@@ -183,6 +189,7 @@ static void swipe(double x1, double y1, double x2, double y2, double seconds, un
 
 static NSString *gToken;
 static NSDate *gDeadline;
+static NSDate *gStop;  // set by `settle`: no answer from the simulator is waited for past it
 static int gElements;
 static BOOL gCut;
 
@@ -201,7 +208,8 @@ static BOOL gCut;
       response = answer;
       dispatch_semaphore_signal(done);
     });
-    dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC));
+    double limit = gStop ? MIN(4.0, MAX(0.05, gStop.timeIntervalSinceNow)) : 4.0;
+    dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(limit * NSEC_PER_SEC)));
     if (response) return response;
     Class responseClass = objc_getClass("AXPTranslatorResponse");
     SEL empty = sel_registerName("emptyResponse");
@@ -287,31 +295,47 @@ static NSDictionary *describe(id element, int depth) {
 
 static id gTranslation;
 
-/// The frontmost app as an accessibility element. Stops the program when the bridge isn't there or doesn't answer.
-static id frontmostElement(void) {
+/// The accessibility translator, if this macOS and Xcode have the one this helper knows.
+static id translator(void) {
   Class translatorClass = objc_getClass("AXPTranslator");
-  id translator = [translatorClass respondsToSelector:sel_registerName("sharedInstance")]
+  id shared = [translatorClass respondsToSelector:sel_registerName("sharedInstance")]
       ? ((id (*)(id, SEL))objc_msgSend)(translatorClass, sel_registerName("sharedInstance")) : nil;
-  SEL frontmost = sel_registerName("frontmostApplicationWithDisplayId:bridgeDelegateToken:");
-  SEL platform = sel_registerName("macPlatformElementFromTranslation:");
   SEL request = sel_registerName("sendAccessibilityRequestAsync:completionQueue:completionHandler:");
-  if (!translator || ![translator respondsToSelector:frontmost] || ![translator respondsToSelector:platform]
-      || ![translator respondsToSelector:sel_registerName("setBridgeTokenDelegate:")]
-      || ![gDevice respondsToSelector:request])
-    fail(3, @"this macOS and Xcode have no accessibility bridge this helper knows");
+  for (NSString *name in @[@"frontmostApplicationWithDisplayId:bridgeDelegateToken:", @"macPlatformElementFromTranslation:",
+                           @"setBridgeTokenDelegate:"])
+    if (![shared respondsToSelector:NSSelectorFromString(name)]) return nil;
+  return [gDevice respondsToSelector:request] ? shared : nil;
+}
+
+/// The frontmost app as an accessibility element. `must`: stops the program when the bridge isn't there or doesn't
+/// answer; otherwise nil then.
+static id frontmost(BOOL must) {
+  id shared = translator();
+  if (!shared) {
+    if (must) fail(3, @"this macOS and Xcode have no accessibility bridge this helper knows");
+    return nil;
+  }
   static AGPBridge *bridge;  // the translator keeps only a weak reference
   bridge = [AGPBridge new];
   gToken = NSUUID.UUID.UUIDString;
   gDeadline = [NSDate dateWithTimeIntervalSinceNow:20];
-  ((void (*)(id, SEL, id))objc_msgSend)(translator, sel_registerName("setBridgeTokenDelegate:"), bridge);
-  if ([translator respondsToSelector:sel_registerName("setSupportsDelegateTokens:")])
-    ((void (*)(id, SEL, BOOL))objc_msgSend)(translator, sel_registerName("setSupportsDelegateTokens:"), YES);
-  gTranslation = ((id (*)(id, SEL, unsigned int, id))objc_msgSend)(translator, frontmost, 0, gToken);
-  if (!gTranslation) fail(4, @"the simulator named no frontmost app (is it still starting?)");
+  ((void (*)(id, SEL, id))objc_msgSend)(shared, sel_registerName("setBridgeTokenDelegate:"), bridge);
+  if ([shared respondsToSelector:sel_registerName("setSupportsDelegateTokens:")])
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(shared, sel_registerName("setSupportsDelegateTokens:"), YES);
+  SEL front = sel_registerName("frontmostApplicationWithDisplayId:bridgeDelegateToken:");
+  gTranslation = ((id (*)(id, SEL, unsigned int, id))objc_msgSend)(shared, front, 0, gToken);
+  if (!gTranslation) {
+    if (must) fail(4, @"the simulator named no frontmost app (is it still starting?)");
+    return nil;
+  }
   ((void (*)(id, SEL, id))objc_msgSend)(gTranslation, sel_registerName("setBridgeDelegateToken:"), gToken);
-  id root = ((id (*)(id, SEL, id))objc_msgSend)(translator, platform, gTranslation);
-  if (!root) fail(4, @"the simulator gave no accessibility tree");
+  id root = ((id (*)(id, SEL, id))objc_msgSend)(shared, sel_registerName("macPlatformElementFromTranslation:"), gTranslation);
+  if (!root && must) fail(4, @"the simulator gave no accessibility tree");
   return root;
+}
+
+static id frontmostElement(void) {
+  return frontmost(YES);
 }
 
 static void ui(void) {
@@ -342,15 +366,140 @@ static void setText(double x, double y, NSString *value) {
   SEL set = sel_registerName("setAccessibilityValue:");
   if (!field || ![field respondsToSelector:set]) fail(2, @"no text field at (%.0f, %.0f)", x, y);
   ((void (*)(id, SEL, id))objc_msgSend)(field, set, value);
-  usleep(400000);  // the app handles the change on its own run loop
-  answer(@{@"value": text(field, "accessibilityValue") ?: @"", @"role": text(field, "accessibilityRole") ?: @""});
+  // The app takes the change on its own run loop: until the field reads back the new text (a secure field: as many
+  // dots), at most 0.4 s. Measured on the probe: it reads back on the first or second look.
+  NSString *role = text(field, "accessibilityRole") ?: @"", *now = @"";
+  BOOL secure = [role isEqualToString:@"AXSecureTextField"];
+  for (int look = 0; look < 14; look++) {
+    now = text(field, "accessibilityValue") ?: @"";
+    if ([now isEqualToString:value] || (secure && now.length == value.length)) break;
+    usleep(30000);
+  }
+  answer(@{@"value": now, @"role": role});
+}
+
+// ------------------------------------------------------------------------------------------------- the screen settles
+
+// Frames come in bursts. A text field with the focus blinks its cursor: a 0.15 s burst, then 0.2 s of rest, another
+// 0.15 s burst, 0.5 s of rest, and so on (measured: Xcode 27.2, iOS 27.2). What an action sets moving draws for longer:
+// a pushed screen 0.7 s, a scroll 2 s, a tap's highlight 0.45 s.
+static const double kBurstGap = 0.15;   // a pause this long ends a burst
+static const double kBlinkMost = 0.2;   // a burst no longer than this may be the cursor
+static os_unfair_lock gFrameLock = OS_UNFAIR_LOCK_INIT;
+static uint64_t gLastFrame, gBurstStart, gLastLong;  // CLOCK_UPTIME_RAW ns: the newest frame, its burst's first one,
+static int gFrames;                                  // the newest frame of a burst longer than kBlinkMost
+static BOOL gCursor;  // the frontmost app has a text field with the focus: its cursor blinks
+
+static uint64_t nowNs(void) {
+  return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+
+static void frameDrawn(void) {
+  uint64_t now = nowNs();
+  os_unfair_lock_lock(&gFrameLock);
+  if ((now - gLastFrame) / 1e9 >= kBurstGap) gBurstStart = now;
+  gLastFrame = now;
+  if ((now - gBurstStart) / 1e9 > kBlinkMost) gLastLong = now;
+  gFrames++;
+  os_unfair_lock_unlock(&gFrameLock);
+}
+
+/// The newest frame, and the newest one that can't be a cursor's blink (CLOCK_UPTIME_RAW ns).
+static void frames(uint64_t *last, uint64_t *lastLong, int *count) {
+  os_unfair_lock_lock(&gFrameLock);
+  *last = gLastFrame;
+  *lastLong = gLastLong;
+  *count = gFrames;
+  os_unfair_lock_unlock(&gFrameLock);
+}
+
+/// Has an app put its elements on the screen? A launch screen is drawn by the system and has none: the app's tree is
+/// its bare root until its own first frame. `pid` > 0: that very app is in front. Notes whether a text field has the
+/// focus (gCursor).
+static BOOL appShown(int pid) {
+  @autoreleasepool {
+    gCursor = NO;
+    id root = frontmost(NO);
+    if (!root) return NO;
+    SEL pidOf = sel_registerName("pid");
+    if (pid > 0 && (![gTranslation respondsToSelector:pidOf] || ((int (*)(id, SEL))objc_msgSend)(gTranslation, pidOf) != pid))
+      return NO;
+    claim(root);
+    if (![(NSArray *)send0(root, "accessibilityChildren") count]) return NO;
+    id focused = send0(root, "accessibilityApplicationFocusedUIElement");
+    if (focused) claim(focused);
+    NSString *role = focused ? text(focused, "accessibilityRole") : nil;
+    gCursor = role && [@[@"AXTextField", @"AXTextArea", @"AXSearchField", @"AXSecureTextField", @"AXComboBox"] containsObject:role];
+    return YES;
+  }
+}
+
+/// Wait until the screen stops changing: CoreSimulator calls back on every frame a display of the simulator draws,
+/// and says nothing while the picture stands still. Done when no frame came for `quiet` seconds — with a text field
+/// in focus: none but the cursor's short blinks — and an app shows its elements (`pid`: that app; `moved`: and a frame
+/// came at all); or at `until` (Unix time) whatever the screen does.
+static void settle(double quiet, double until, int pid, BOOL moved) {
+  double most = until - NSDate.date.timeIntervalSince1970;
+  if (most < 0.05) {  // no time left: started too late to watch anything
+    answer(@{@"still": @NO, @"moving": @NO, @"bare": @NO, @"ms": @0, @"frames": @0});
+    return;
+  }
+  Protocol *renderable = objc_getProtocol("SimDisplayRenderable");
+  SEL subscribe = sel_registerName("registerCallbackWithUUID:damageRectanglesCallback:");
+  SEL unsubscribe = sel_registerName("unregisterDamageRectanglesCallbackWithUUID:");
+  NSMutableArray *watched = [NSMutableArray array];
+  uint64_t start = nowNs();
+  gLastFrame = gBurstStart = gLastLong = start;
+  for (id port in (NSArray *)send0(send0(gDevice, "io"), "ioPorts")) {
+    id screen = send0(port, "descriptor");
+    if (!renderable || ![screen conformsToProtocol:renderable]) continue;
+    NSUUID *uuid = NSUUID.UUID;
+    ((void (*)(id, SEL, id, id))objc_msgSend)(screen, subscribe, uuid, ^(id rects) {
+      frameDrawn();
+    });
+    [watched addObject:@[screen, uuid]];
+  }
+  if (!watched.count) fail(3, @"this Xcode tells of no drawn frames the way this helper knows");
+  gStop = [NSDate dateWithTimeIntervalSinceNow:most];
+  // The elements are read once while the action's frames still come (it takes 5–150 ms), and again only when the
+  // screen changed since: a launch screen gives way to the app, a cursor gets the focus.
+  BOOL readable = translator() != nil, still = NO;
+  BOOL shown = !readable || appShown(pid);
+  uint64_t looked = nowNs(), last, lastLong;
+  int count;
+  for (;;) {
+    frames(&last, &lastLong, &count);
+    uint64_t now = nowNs();
+    double any = (now - last) / 1e9, real = (now - lastLong) / 1e9;
+    BOOL blinksOnly = any >= kBurstGap && real >= quiet;  // only the cursor's blinks for `quiet` s, none right now
+    BOOL calm = any >= quiet || (gCursor && blinksOnly);
+    BOOL fresh = !readable || looked >= (gCursor ? lastLong : last);  // nothing real drawn since they were read
+    if (calm && (!moved || count > 0) && shown && fresh) {
+      still = YES;
+      break;
+    }
+    if (readable && (now - looked) / 1e9 >= 0.1 && (calm || (blinksOnly && !gCursor && (now - looked) / 1e9 >= 0.25))) {
+      looked = now;
+      shown = appShown(pid);
+      continue;
+    }
+    if ((now - start) / 1e9 >= most) break;
+    usleep(15000);
+  }
+  for (NSArray *pair in watched)
+    ((void (*)(id, SEL, id))objc_msgSend)(pair[0], unsubscribe, pair[1]);
+  frames(&last, &lastLong, &count);
+  uint64_t now = nowNs();
+  BOOL moving = !still && count > 0 && (now - (gCursor ? lastLong : last)) / 1e9 < quiet;
+  answer(@{@"still": @(still), @"moving": @(moving), @"bare": @((BOOL)(!still && !moving && !shown)),
+           @"cursor": @(gCursor), @"ms": @(llround((now - start) / 1e6)), @"frames": @(count)});
 }
 
 // ---------------------------------------------------------------------------------------------------------- main
 
 int main(int argc, char **argv) {
   @autoreleasepool {
-    if (argc < 4) fail(2, @"usage: simbridge DEVELOPER_DIR UDID probe|tap|swipe|ui|settext …");
+    if (argc < 4) fail(2, @"usage: simbridge DEVELOPER_DIR UDID probe|tap|swipe|ui|settext|settle …");
     NSString *developerDir = @(argv[1]), *udid = @(argv[2]), *verb = @(argv[3]);
     char **rest = argv + 4;
     int count = argc - 4;
@@ -367,6 +516,9 @@ int main(int argc, char **argv) {
       ui();
     } else if ([verb isEqualToString:@"settext"] && count >= 3) {
       setText(atof(rest[0]), atof(rest[1]), @(rest[2]));
+    } else if ([verb isEqualToString:@"settle"] && count >= 2) {
+      settle(atof(rest[0]) / 1000, atof(rest[1]) / 1000, count > 2 ? atoi(rest[2]) : 0,
+             count > 3 && strcmp(rest[3], "moved") == 0);
     } else if ([verb isEqualToString:@"tap"] && count >= 2) {
       if (!gMouse) fail(3, @"SimulatorKit has no touch function this helper knows");
       openClient();

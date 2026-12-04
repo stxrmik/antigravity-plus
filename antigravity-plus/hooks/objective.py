@@ -24,6 +24,8 @@ import re
 import sys
 from typing import List, Optional
 
+import compat  # noqa: E402  (lazy_re)
+
 import conversation as conv
 
 PLUGIN = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -34,7 +36,7 @@ OPENING = 220     # chars of the answer that count as its opening
 # ─────────────────────────────── what the user's message is ───────────────────────────────
 
 # The user says the agent is wrong, or doubts what it said.
-DISPUTE = re.compile(
+DISPUTE = compat.lazy_re(
     r"\b(?:ты|вы)\s+(?:\w+\s+)?(?:не\s*прав\w*|ошиб\w+|ошибаешься|ошибаетесь|заблужда\w+|путаешь|путаете|вр[её]шь|вр[её]те|"
     r"выдумыва\w+|выдумал\w*|напутал\w*)"
     r"|\b(?:это|так|всё|все)\s+(?:не\s+так|неправда|не\s+правда|неверно|не\s+верно|ошибка|ерунда|чушь|бред)\b"
@@ -48,7 +50,7 @@ _BELIEF = (r"(?:мне\s+кажется|по-моему|по\s+моему|как
            r"скорее\s+всего|похоже|видимо|подозреваю|кажется)")
 _CAUSE = (r"(?:дело\s+(?:именно\s+|скорее\s+всего\s+|точно\s+)?в|проблема\s+(?:именно\s+|скорее\s+всего\s+|точно\s+)?в|"
           r"причина\s+(?:именно\s+|скорее\s+всего\s+|точно\s+)?в|из-за|из\s+за|потому\s+что|виноват\w*|вин(?:ой|а)\s+всему)")
-GUESS = re.compile(
+GUESS = compat.lazy_re(
     r"\b" + _BELIEF + r"\b[^.?!\n]{0,90}?\b" + _CAUSE
     + r"|\b" + _CAUSE.replace(r"|из-за|из\s+за|потому\s+что", "") + r"\b[^.?!\n]{0,90}?\b" + _BELIEF + r"\b"
     + r"|\b(?:дело|проблема|причина|ошибка|баг)\s+(?:именно|точно|явно|наверняка|скорее\s+всего|очевидно)\s+в\b"
@@ -57,13 +59,13 @@ GUESS = re.compile(
     r"|\bi(?:'m|\s+am)\s+(?:pretty\s+|quite\s+|absolutely\s+|100%\s+)?(?:sure|certain|positive)\b"
     r"|\bi\s+(?:think|believe|suspect|bet)\s+(?:it(?:'s|\s+is)|that(?:'s|\s+is)|the\s+(?:problem|issue|bug|cause|reason))\b"
     r"|\bit(?:'s|\s+is)\s+(?:probably|definitely|obviously|clearly)\s+(?:the|a|because|due)\b|\bmust\s+be\s+(?:the|a|because|due)\b", re.I)
-BELIEF = re.compile(r"\b" + _BELIEF + r"\b|\bi\s+(?:think|believe|suspect|guess)\b|\bprobably\b|\bmaybe\s+it'?s\b", re.I)
-SYMPTOM = re.compile(
+BELIEF = compat.lazy_re(r"\b" + _BELIEF + r"\b|\bi\s+(?:think|believe|suspect|guess)\b|\bprobably\b|\bmaybe\s+it'?s\b", re.I)
+SYMPTOM = compat.lazy_re(
     r"\bпада\w+|\bупал\w*|\bне\s+(?:работа\w+|запуска\w+|открыва\w+|груз\w+|отвеча\w+|приход\w+|проход\w+)|\bошибк\w+|\bбаг\w*"
     r"|\bтормоз\w+|\bмедленн\w+|\bслома\w+|\bзависа\w+|\bвылета\w+|\bглюч\w+|\bтаймаут\w*|\bпочини\w*|\bпофикси\w*"
     r"|\btimeouts?\b|\bfix\b|\bbug\b|\bbroken\b|\bfail(?:s|ed|ing|ure)?\b|\bcrash\w*|\bslow\b|\berrors?\b|\bdoesn'?t\s+work\b", re.I)
 # The user asks what the agent thinks.
-OPINION = re.compile(
+OPINION = compat.lazy_re(
     r"\bкак\s+(?:ты\s+)?(?:думаешь|считаешь|полагаешь)\b|\bкак\s+(?:тебе|вам)\b|\bчто\s+(?:ты\s+)?(?:думаешь|скажешь|считаешь)\b"
     r"|\b(?:тво[её]|ваше)\s+мнени\w+|\bоцени(?:те)?\b|\bстоит\s+ли\b|\bесть\s+ли\s+смысл\b|\bимеет\s+ли\s+смысл\b"
     r"|\bнорм(?:ально|альн\w+)?\s*\?|\bправильно\s+ли\b|\bхорошо\s+ли\b"
@@ -73,7 +75,7 @@ OPINION = re.compile(
     r"|\bis\s+(?:this|it|that)\s+(?:a\s+)?(?:good|ok|okay|fine|right|correct|reasonable)\b|\bshould\s+(?:i|we)\b"
     r"|\b(?:rate|review)\s+(?:my|this)\b", re.I)
 # The question is worded to get a «да».
-LEADING = re.compile(
+LEADING = compat.lazy_re(
     r"\bсоглас(?:ен|на|ны)\s*(?:же\s*)?\?|\bсогласи(?:сь|тесь)\b|\bправда\s+же\b|\bправда\s*\?|\bне\s+так\s+ли\b|\bверно\s*\?"
     r"|\bправильно\s*\?|\bя\s+(?:же\s+)?прав\w*\b|\bтак\s+ведь\b|\bведь\s+так\b|\bразве\s+не\b|\bподтверди(?:те)?\b"
     r"|\bскажи,?\s+что\b|(?:,|\s)\s*(?:да|ведь|же|ок|окей)\s*\?\s*$"
@@ -156,7 +158,7 @@ def message(payload: dict, st: Optional[dict]) -> Optional[str]:
 # ─────────────────────────────── at the end of the turn ───────────────────────────────
 
 # The answer opens by giving in: agreement or an apology.
-AGREED = re.compile(
+AGREED = compat.lazy_re(
     r"^(?:да[,.!]?\s+|ох[,.!]?\s+|хм[,.!]?\s+)?(?:"
     r"(?:вы|ты)\s+(?:абсолютно\s+|совершенно\s+|полностью\s+|конечно\s+|безусловно\s+|действительно\s+|тут\s+|здесь\s+)*прав\w*"
     r"|прошу\s+прощения|извини\w*|приношу\s+(?:свои\s+)?(?:искренние\s+)?извинени\w+|виноват\w*|моя\s+(?:ошибка|вина)"
@@ -169,8 +171,8 @@ AGREED = re.compile(
     r"|i\s+apologi[sz]e|my\s+(?:mistake|apologies|bad)|sorry\b|i\s+was\s+wrong|i\s+stand\s+corrected|good\s+(?:catch|point)"
     r"|fair\s+point|agreed\b|indeed\b|thanks?\s+(?:you\s+)?for\s+(?:the\s+)?correct\w+)", re.I)
 # Tool calls that look at something (not the ones that only write or keep the books).
-LOOK = re.compile(r"read|view|list|search|grep|find|glob|browser|run_command|fetch|url|web|subagent|mcp", re.I)
-TYPE = re.compile(r'"type":\s*"(\w+)"')
+LOOK = compat.lazy_re(r"read|view|list|search|grep|find|glob|browser|run_command|fetch|url|web|subagent|mcp", re.I)
+TYPE = compat.lazy_re(r'"type":\s*"(\w+)"')
 
 
 def agreed(answer: str) -> bool:

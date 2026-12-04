@@ -552,7 +552,7 @@ flowchart TD
 |---|---|---|
 | SessionStart | `session_start.py` | git context, project rules (and `CLAUDE.md`), memory, recent conversations, mobile builds & CI workflows, project setup hints, commands that need to run outside the sandbox |
 | PreInvocation | `instructions.py` | your messages after a new message, after compaction and every ~30 steps; edit errors; other agents; what runs in the background and what to do meanwhile; the sandbox, context size, error loops; plan-limit hints (`quota.py`); the memories your message is about, and what in it is worth remembering; whether to look facts up before answering; what an objective answer to an objection, a guess or a request for an opinion takes |
-| PreToolUse | `guard.py` | dangerous commands, secrets (in memory too), fake checks, other agents' file versions, bans from the conversation, full access, Bypass Mode |
+| PreToolUse | `guard.py`, `mcp_call.py` | dangerous commands, secrets (in memory too), fake checks, other agents' file versions, bans from the conversation, full access, Bypass Mode; tells the browser which conversation calls `browser_*` (each agent in its own tab) |
 | PostToolUse | `check_edit.py`, `memory_sync.py` | edit checks, coordination, memory index |
 | Stop | `stop.py` | open items (including those it can do while subagents are busy), syntax errors, verification, review, UI, mobile screens, CI after push, project setup, an action announced but not taken, facts in the report, agreement without a check, what to remember from the work |
 
@@ -829,6 +829,12 @@ trees (`[r12]`), click, type, press keys, take screenshots (`shots/`), and inspe
   (made on the first chat), so a question about a page never lands in your project; you can pick a project in the chat
   instead. The extension's settings → "Sites & conversations" list those folders and clear them together with their
   Antigravity conversations.
+- **Background tabs and several agents:** agents work in background tabs — your tab doesn't switch and Chrome's window
+  isn't raised (nor does it flash on the Windows taskbar); clicks, typing and screenshots work in a background tab and a
+  minimized window. Several agents each keep to their own tab (the plugin's hook tells the browser which conversation
+  calls, and a subagent goes on in its parent's tab), their commands on different tabs run side by side, and an `open`
+  without a tab never navigates another agent's tab away. The MCP server runs `browser_*` in-process, with no Python
+  start per action: a click or a page read takes tens of milliseconds. Live check: `python3 tests/live_browser.py`.
 - **MCP tools:** `browser_list`, `browser_page` (returns screenshots as images too), `browser_act`.
 
 </details>
@@ -982,6 +988,7 @@ python3 tests/live_smoke.py --only lsp_refs               # scripted live smoke 
 python3 tests/live_cli.py                                 # live probe of Antigravity CLI (agy)
 python3 tests/live_cli_bridge.py                          # live probe of the Claude Code -> Antigravity CLI bridge
 python3 tests/live_mobile.py --ios                      # live check of /mobile: boots a simulator (or --android: an emulator)
+python3 tests/live_browser.py                           # live check of /browser: agents in background tabs (a throw-away headless Chrome)
 python3 antigravity-plus/hooks/guard.py --test "rm -rf ~"
 python3 antigravity-plus/hooks/checks.py path/to/file.py  # the same check an agent's edit gets
 python3 claude-code/skills/antigravity/scripts/delegate.py budget  # limits and tier models, as Claude Code sees them

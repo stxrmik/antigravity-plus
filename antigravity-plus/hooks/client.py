@@ -27,7 +27,6 @@ import shutil
 import subprocess
 import sys
 import time
-import urllib.request
 from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -45,7 +44,6 @@ CHECKPOINTER = "CASCADE_USE_EXPERIMENT_CHECKPOINTER"
 PLAN_EXECUTE = "plan-execute-config"
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")  # effort suffixes of ids outside groupedModels
 VENDORS = ("gemini", "claude", "gpt")
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # the language server is local: no proxy
 
 _memo: Dict[str, Tuple[Tuple[float, int], dict]] = {}
 
@@ -375,10 +373,11 @@ def _ask(timeout: float) -> dict:
     ls = compat.language_server()
     if not ls:
         return {}
+    import urllib.request  # here, not at the top: hooks and the bridge import this module for its cached data
     req = urllib.request.Request(f"http://{ls.addr}/{SERVICE}/GetAvailableModels", data=b"{}", method="POST",
                                  headers={"Content-Type": "application/json", "x-codeium-csrf-token": ls.token})
     try:
-        with OPENER.open(req, timeout=timeout) as resp:
+        with compat.ls_opener().open(req, timeout=timeout) as resp:
             answer = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
     except Exception:
         return {}
