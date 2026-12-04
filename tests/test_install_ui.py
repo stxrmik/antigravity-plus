@@ -614,13 +614,14 @@ try:
     _inst.extensions_page = lambda: ("Google Chrome", "chrome://extensions", ["open", "-a", "Google Chrome", "chrome://extensions"])
     _inst.EXT_WAIT = 0.08
     _inst.EXT_WAIT_KNOWN = 0.08
-    _inst.EXT_WAIT_SELF = 0.08
+    _inst.EXT_WAIT_SELF = 0.5  # a slow CI runner still gets a few looks in
 
     def _run_case(hub_responses: list, cli_responses: list | None = None, confirms: list | None = None,
                   keys: list | None = None, rich: bool = True, interactive: bool = True,
                   no_ensure: str | None = None, want_ver: str = "0.32.0",
-                  fail_on_confirm: bool = False, launch_fn=None, restart_result: str = ""):
+                  fail_on_confirm: bool = False, launch_fn=None, restart_result: str = "", hub_fn=None):
         hub_calls: list = []
+        ui_ref: list = [None]  # hub_fn(path, ui) answers from what the step has shown so far, not from a call count
         restart_calls: list = []
         _inst.restart_stale_hub = lambda v: (restart_calls.append(v), restart_result)[1]
         cli_calls: list = []
@@ -633,6 +634,8 @@ try:
 
         def fake_hub_get(path: str, timeout: float = 2.0):
             hub_calls.append(path)
+            if hub_fn is not None:
+                return hub_fn(path, ui_ref[0])
             return next(hub_iter, {})
 
         def fake_cli(*args: str, timeout: float = 20.0):
@@ -666,6 +669,7 @@ try:
             os.environ["AGP_BROWSER_NO_ENSURE"] = no_ensure
         ui = _FakeUI(rich=rich, interactive=interactive, confirms=confirms)
         ui.restart_calls = restart_calls  # type: ignore[attr-defined]
+        ui_ref[0] = ui
         if fail_on_confirm:
             orig_confirm = ui.confirm
 
@@ -768,11 +772,14 @@ try:
           (res_old, ui_old.notes, ui_old.steps, ui_old.restart_calls))
 
     # 10f2. Older and it doesn't update itself (an extension before 0.34, or its panel stays open) -> Reload note -> ok
-    res_rl, ui_rl, _, _, _, _, _ = _run_case(
-        [{"pid": 4242, "port": 8765}]
-        + [{"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.31.0"}]}] * 12
-        + [{"browsers": [{"where": "local", "connected": True, "name": "Chrome", "version": "0.32.0"}]}] * 30,
-    )
+    def _reloads_after_note(path: str, ui) -> dict:
+        if path == "/api/status":
+            return {"pid": 4242, "port": 8765}
+        pressed = any("Reload" in txt for _, txt in ui.notes)  # the user presses Reload once they're told to
+        return {"browsers": [{"where": "local", "connected": True, "name": "Chrome",
+                              "version": "0.32.0" if pressed else "0.31.0"}]}
+
+    res_rl, ui_rl, _, _, _, _, _ = _run_case([], hub_fn=_reloads_after_note)
     check("chrome_extension: older that doesn't update itself -> quiet skip, then the Reload note and wait -> ok",
           res_rl == ("ok", "0.32.0")
           and [txt for _, txt in ui_rl.notes] == [_t_en["ext_self"].format(new="0.32.0"),
