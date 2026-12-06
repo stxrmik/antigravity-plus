@@ -809,7 +809,8 @@ Good to know:
 
 A lightweight background hub (`browser.py`) and Manifest V3 Chrome extension let agents drive real Chrome browsers —
 both on this computer (`local`) and on other LAN devices (`remote`, with IP and name): open URLs, read accessibility
-trees (`[r12]`), click, type, press keys, take screenshots (`shots/`), and inspect console and network logs.
+trees (`[r12]`), click, drag, press and hold, type, press keys, take screenshots (`shots/`), and inspect console and
+network logs.
 
 - **Extension install:** locally — `chrome://extensions` → Developer mode → Load unpacked → the permanent folder
   `~/.gemini/antigravity-plus/browser/extension` (Windows: `%USERPROFILE%\.gemini\antigravity-plus\browser\extension`;
@@ -835,6 +836,12 @@ trees (`[r12]`), click, type, press keys, take screenshots (`shots/`), and inspe
   calls, and a subagent goes on in its parent's tab), their commands on different tabs run side by side, and an `open`
   without a tab never navigates another agent's tab away. The MCP server runs `browser_*` in-process, with no Python
   start per action: a click or a page read takes tens of milliseconds. Live check: `python3 tests/live_browser.py`.
+- **Drag and hold:** `browser_act drag` moves an element or a point to another element, to a point, by an offset
+  (`dx`/`dy`) or along a path (drawing, a gesture) with the mouse button down — sliders, sortable lists and boards,
+  maps and canvases, and native HTML5 drag-and-drop (Chrome's drag is intercepted and finished with drag events). A
+  target out of view: the pointer waits at the edge until the page scrolls it in. `hold` presses and holds (`ms`);
+  `modifiers` holds Shift/Alt/Ctrl/Cmd during a click, drag or hold. A drag that can't finish is undone. Elements with
+  `draggable="true"` get refs in the tree.
 - **MCP tools:** `browser_list`, `browser_page` (returns screenshots as images too), `browser_act`.
 
 </details>

@@ -1013,7 +1013,7 @@ def t_browser_page(args: dict) -> Tuple[int, Any]:
 
 def t_browser_act(args: dict) -> Tuple[int, Any]:
     action = _str(args, "action", True)
-    valid = ("open", "click", "type", "key", "scroll", "hover", "select", "wait",
+    valid = ("open", "click", "drag", "hold", "type", "key", "scroll", "hover", "select", "wait",
              "back", "forward", "reload", "close", "activate", "eval", "dialog")
     if action not in valid:
         raise ToolError(f"`action` must be one of: {', '.join(valid)}")
@@ -1041,24 +1041,62 @@ def t_browser_act(args: dict) -> Tuple[int, Any]:
     elif action == "activate":
         if _bool(args, "focus"):
             argv.append("--focus")
-    elif action == "click":
+    elif action in ("click", "drag", "hold"):
         ref = _str(args, "ref")
         x = _num(args, "x", -100000, 100000)
         y = _num(args, "y", -100000, 100000)
         if (x is None) != (y is None):
-            raise ToolError("`click` requires both `x` and `y` together")
+            raise ToolError(f"`{action}` requires both `x` and `y` together")
         if ref and x is not None:
             raise ToolError("pass either `ref` or `x`/`y`, not both")
         if ref:
-            argv.append(ref)
+            where = [ref]
         elif x is not None and y is not None:
-            argv.append(f"{x:g},{y:g}")
+            where = [f"{x:g},{y:g}"]
         else:
-            raise ToolError("`click` requires `ref` or both `x` and `y`")
-        if _bool(args, "double"):
+            raise ToolError(f"`{action}` requires `ref` or both `x` and `y`")
+        if action == "click" and _bool(args, "double"):
             argv.append("--double")
         if _bool(args, "right"):
             argv.append("--right")
+        mods = _str(args, "modifiers")
+        if mods:
+            argv.append(f"--modifiers={mods}")
+        if action == "drag":
+            dest = _str(args, "to")
+            dx = _num(args, "dx", -100000, 100000)
+            dy = _num(args, "dy", -100000, 100000)
+            path = args.get("path")
+            if isinstance(path, list):  # [[x, y], …] from a client that sends points
+                try:
+                    path = " ".join(f"{float(p[0]):g},{float(p[1]):g}" for p in path)
+                except (TypeError, ValueError, IndexError, KeyError):
+                    raise ToolError('`path` takes points: "x,y x,y …"')
+            path = path.strip() if isinstance(path, str) else ""
+            if dest and (dx is not None or dy is not None):
+                raise ToolError("pass either `to` or `dx`/`dy`, not both")
+            if not dest and dx is None and dy is None and not path:
+                raise ToolError('`drag` needs where to: `to` (an element ref or "x,y"), `dx`/`dy`, or `path`')
+            if dx is not None or dy is not None:
+                argv += [f"--dx={dx or 0:g}", f"--dy={dy or 0:g}"]
+            if path:
+                argv.append(f"--path={path}")
+            hold = _int(args, "hold", 0, 10000)
+            if hold:
+                argv += ["--hold", str(hold)]
+            steps = _int(args, "steps", 1, 400)
+            if steps:
+                argv += ["--steps", str(steps)]
+            if dest:
+                where.append(dest)
+        elif action == "hold":
+            ms = _int(args, "ms", 1, 60000)
+            if ms is not None:
+                argv += ["--ms", str(ms)]
+                if to is None and ms > 20000:  # a long hold gets the time it needs
+                    to = math.ceil(ms / 1000) + 10
+                    argv[1:1] = ["--timeout", f"{to:g}"]
+        argv += ["--", *where]
     elif action == "type":
         raw_text = args.get("text")
         if not isinstance(raw_text, str) or raw_text == "":
@@ -1432,14 +1470,17 @@ TOOLS: List[Dict[str, Any]] = [
     {"name": "browser_act", "script": "browser", "run": t_browser_act,
      "description": "Drive a connected Chrome browser (local on this computer, or remote on another LAN device): "
                     "open URLs (for remote browsers, localhost URLs are rewritten to the hub's LAN IP and fail if the "
-                    "dev server listens on localhost only unless force=true), click, type, press keys, scroll, hover, "
+                    "dev server listens on localhost only unless force=true), click, drag (move an element or a point to "
+                    "another element, a point or by an offset; sliders, sortable lists, boards, canvases, HTML5 "
+                    "drag-and-drop; a target out of view makes the page scroll), press and hold, type, press keys, "
+                    "scroll, hover, "
                     "select, wait, navigate, manage tabs, eval JS, or answer a page's dialog (alert, confirm, prompt, "
                     "«Leave site?»: a tab that shows one does nothing else; `dialog` dismisses it unless accept=true). "
                     "Pages open in background tabs and everything works there (clicks, typing, screenshots): never "
                     "'activate' a tab or pass focus unless the user asks to see it — it switches the user's tab.",
      "properties": {"action": {"type": "string",
-                               "enum": ["open", "click", "type", "key", "scroll", "hover", "select", "wait",
-                                        "back", "forward", "reload", "close", "activate", "eval", "dialog"],
+                               "enum": ["open", "click", "drag", "hold", "type", "key", "scroll", "hover", "select",
+                                        "wait", "back", "forward", "reload", "close", "activate", "eval", "dialog"],
                                "description": "Browser action to perform."},
                     "browser": {"type": "string", "description": "Browser id ('b2'), name substring, 'local', or 'remote'."},
                     "tab": {"type": "integer", "minimum": 0,
@@ -1453,11 +1494,28 @@ TOOLS: List[Dict[str, Any]] = [
                                              "front — only when the user asks to see it (on Windows Chrome just "
                                              "flashes on the taskbar while another app is in front)."},
                     "force": {"type": "boolean", "description": "For 'open' on remote: navigate even if hub_ip:port TCP probe fails."},
-                    "ref": {"type": "string", "description": "Element ref (e.g. 'r12') for click/type/scroll/hover/select."},
-                    "x": {"type": "number", "description": "X coordinate for 'click' (with y)."},
-                    "y": {"type": "number", "description": "Y coordinate for 'click' (with x)."},
+                    "ref": {"type": "string", "description": "Element ref (e.g. 'r12') for click/type/scroll/hover/select, "
+                                                             "and where 'drag' / 'hold' start."},
+                    "x": {"type": "number", "description": "X (viewport px) for 'click', 'hold', or where 'drag' starts (with y)."},
+                    "y": {"type": "number", "description": "Y (viewport px) for 'click', 'hold', or where 'drag' starts (with x)."},
+                    "to": {"type": "string",
+                           "description": "For 'drag': where to drop — an element ref ('r15'; out of view: the drag "
+                                          "waits at the edge while the page scrolls) or a point 'x,y'."},
+                    "dx": {"type": "number", "description": "For 'drag': move by this many px right (negative: left), instead of `to`."},
+                    "dy": {"type": "number", "description": "For 'drag': move by this many px down (negative: up), instead of `to`."},
+                    "path": {"type": "string",
+                             "description": "For 'drag': points to pass on the way, 'x,y x,y …' (drawing, a gesture); "
+                                            "without `to` / dx / dy the last point is the end."},
+                    "hold": {"type": "integer", "minimum": 0, "maximum": 10000,
+                             "description": "For 'drag': hold the button this many ms before moving (pages that start "
+                                            "a drag only after a press-and-hold)."},
+                    "steps": {"type": "integer", "minimum": 1, "maximum": 400,
+                              "description": "For 'drag': mouse moves on the way (default: one per ~12 px)."},
+                    "modifiers": {"type": "string",
+                                  "description": "For 'click', 'drag', 'hold': keys held meanwhile — shift, alt, ctrl, "
+                                                 "meta (cmd), joined with '+' (e.g. 'shift', 'alt+shift')."},
                     "double": {"type": "boolean", "description": "For 'click': double click."},
-                    "right": {"type": "boolean", "description": "For 'click': right click."},
+                    "right": {"type": "boolean", "description": "For 'click', 'drag', 'hold': the right mouse button."},
                     "text": {"type": "string", "description": "Text for 'type', text to wait for in 'wait', or a prompt's answer for 'dialog'."},
                     "accept": {"type": "boolean", "description": "For 'dialog': accept (OK / Leave) instead of dismiss (Cancel / Stay). Leaving loses the page's unsaved changes: ask the user first."},
                     "submit": {"type": "boolean", "description": "For 'type': press Enter after typing."},
@@ -1465,7 +1523,8 @@ TOOLS: List[Dict[str, Any]] = [
                     "down": {"type": "integer", "minimum": 1, "description": "For 'scroll': pixels down."},
                     "up": {"type": "integer", "minimum": 1, "description": "For 'scroll': pixels up."},
                     "value": {"type": "string", "description": "For 'select': option value."},
-                    "ms": {"type": "integer", "minimum": 1, "description": "For 'wait': milliseconds."},
+                    "ms": {"type": "integer", "minimum": 1,
+                           "description": "For 'wait': milliseconds; for 'hold': how long to hold (default 1000)."},
                     "gone": {"type": "string", "description": "For 'wait': wait until text disappears."},
                     "expression": {"type": "string", "description": "For 'eval': JS expression (requires Allow JavaScript)."},
                     "caller": {"type": "object",

@@ -208,6 +208,8 @@ export function collectSnapshot(opts) {
       if (el.getAttribute("aria-checked") === "true") extra += " checked";
       if (el.getAttribute("aria-selected") === "true") extra += " selected";
       if (el.getAttribute("aria-expanded") === "true") extra += " expanded";
+    } else if (el.getAttribute("draggable") === "true") {
+      role = "draggable";  // a card or list item to drag (browser_act drag) by its ref
     } else if (el.hasAttribute("tabindex") && Number(el.getAttribute("tabindex")) >= 0 && hasBox(el)) {
       role = "interactive";
     }
@@ -554,6 +556,7 @@ export function domClick(opts) {
     clientX: cx,
     clientY: cy,
     button: btnCode,
+    ...((opts && opts.flags) || {}),  // modifier keys held: shiftKey, altKey, ctrlKey, metaKey
   };
   const fireOnce = (detail) => {
     if (typeof PointerEvent === "function") {
@@ -822,4 +825,243 @@ export function domScroll(opts) {
   }
   window.scrollBy({ left: dx, top: dy, behavior: "instant" });
   return { ok: true, dx, dy };
+}
+
+// The page half of drag (one function: executeScript sends a function's own source only). opts.mode:
+//   "plan"    where the drag starts and ends — { ref | x, y } to { toRef | toX, toY | dx, dy }, through `via` points —
+//             and the dragstart probe armed. An element is scrolled into view only when that can't move a point the
+//             agent gave: the source for a target element (both ends in view if they fit) or for an offset;
+//   "locate"  where the target element `ref` is now: its middle if it can be seen, else the edge of what can be seen
+//             toward it (the pointer waits there for the page to scroll);
+//   "probe"   whether the page started a native drag (a dragstart it didn't cancel) since "plan".
+export function dragPage(opts) {
+  const o = opts || {};
+  const win = window;
+  const vw = win.innerWidth;
+  const vh = win.innerHeight;
+  const find = (ref) => {
+    try {
+      return document.querySelector(`[data-agp-ref="${CSS.escape(String(ref))}"]`);
+    } catch (_err) {
+      return null;
+    }
+  };
+  const missing = (ref) => ({
+    ok: false,
+    error: `Element "${ref}" was not found in the top frame. Run snapshot again (note: iframes are not accessible).`,
+  });
+  // the part of the window el can be seen in: the viewport cut by every ancestor that clips its overflow
+  const clipOf = (el) => {
+    const c = { left: 0, top: 0, right: vw, bottom: vh };
+    for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+      const s = getComputedStyle(p);
+      if (s.overflowX === "visible" && s.overflowY === "visible") continue;
+      const r = p.getBoundingClientRect();
+      c.left = Math.max(c.left, r.left + p.clientLeft);
+      c.top = Math.max(c.top, r.top + p.clientTop);
+      c.right = Math.min(c.right, r.left + p.clientLeft + p.clientWidth);
+      c.bottom = Math.min(c.bottom, r.top + p.clientTop + p.clientHeight);
+    }
+    return c;
+  };
+  // { x, y, visible, edge }: the middle of el (of its part that can be seen when only a part can), and the point at
+  // the edge of what can be seen toward it
+  const boxOf = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) return null;
+    const c = clipOf(el);
+    const mid = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    const l = Math.max(r.left, c.left);
+    const t = Math.max(r.top, c.top);
+    const rr = Math.min(r.right, c.right);
+    const b = Math.min(r.bottom, c.bottom);
+    const seenW = rr - l;
+    const seenH = b - t;
+    const inside = mid.x >= c.left && mid.x < c.right && mid.y >= c.top && mid.y < c.bottom;
+    const visible = inside || (seenW >= Math.min(r.width, 16) && seenH >= Math.min(r.height, 16) && seenW > 0 && seenH > 0);
+    const at = inside ? mid : visible ? { x: (l + rr) / 2, y: (t + b) / 2 } : mid;
+    const inset = Math.max(1, Math.min(10, (c.right - c.left) / 4, (c.bottom - c.top) / 4));
+    const edge = {
+      x: Math.round(Math.min(Math.max(mid.x, c.left + inset), c.right - inset)),
+      y: Math.round(Math.min(Math.max(mid.y, c.top + inset), c.bottom - inset)),
+    };
+    return { x: Math.round(at.x), y: Math.round(at.y), visible, edge };
+  };
+  const inWindow = (p) => p.x >= 0 && p.y >= 0 && p.x < vw && p.y < vh;
+  const outside = (what, p) => ({
+    ok: false,
+    error: `${what} (${Math.round(p.x)}, ${Math.round(p.y)}) is outside the window (${vw}×${vh}): scroll first ` +
+      "(browser_act scroll), or drag to an element (to: a ref) — then the page scrolls while dragging.",
+  });
+
+  if (o.mode === "probe") {
+    const probe = win.__agpDragProbe;
+    if (probe) win.removeEventListener("dragstart", probe.fn, true);
+    win.__agpDragProbe = null;
+    return { ok: true, started: Boolean(probe && probe.ev && !probe.ev.defaultPrevented) };
+  }
+
+  if (o.mode === "locate") {
+    const el = find(o.ref);
+    if (!el) return missing(o.ref);
+    const box = boxOf(el);
+    if (!box) return { ok: false, error: `Element "${o.ref}" is not visible (zero size).` };
+    return { ok: true, ...box };
+  }
+
+  const toRef = o.toRef ? String(o.toRef) : "";
+  const hasPoint = (a, b) => a != null && b != null && a !== "" && b !== "" && Number.isFinite(Number(a)) && Number.isFinite(Number(b));
+  const toPoint = hasPoint(o.toX, o.toY);
+  const offset = !toRef && !toPoint && (Number(o.dx) || Number(o.dy));
+  const via = (Array.isArray(o.via) ? o.via : []).map((p) => ({ x: Number(p[0]), y: Number(p[1]) }));
+  if (via.some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y))) return { ok: false, error: "path takes points \"x,y x,y …\"." };
+  if (!toRef && !toPoint && !offset && !via.length) {
+    return { ok: false, error: "drag needs where to: to (an element ref or \"x,y\"), dx/dy, or path." };
+  }
+  const target = toRef ? find(toRef) : null;
+  if (toRef && !target) return missing(toRef);
+
+  let from;
+  let src = null;
+  if (o.ref) {
+    src = find(o.ref);
+    if (!src) return missing(o.ref);
+    if (target || offset) src.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+    let box = boxOf(src);
+    if (!box) return { ok: false, error: `Element "${o.ref}" is not visible (zero size).` };
+    if (target && !boxOf(target)?.visible) {
+      // both ends in view when they fit; else the source at the edge away from the target, which the drag scrolls to
+      target.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+      if (!boxOf(src).visible) src.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+      box = boxOf(src);
+    }
+    if (!box.visible) {
+      return {
+        ok: false,
+        error: `Element "${o.ref}" is out of view, and a drag to a point doesn't scroll (the point would move): ` +
+          "scroll to it first (browser_act scroll), or drag it by an offset (dx/dy) or to an element (to: a ref).",
+      };
+    }
+    from = { x: box.x, y: box.y };
+  } else {
+    if (!hasPoint(o.x, o.y)) return { ok: false, error: "drag needs where from: ref, or x and y." };
+    from = { x: Number(o.x), y: Number(o.y) };
+    if (!inWindow(from)) return outside("The start", from);
+  }
+
+  let to = null;
+  let aim = null;
+  let toVisible = true;
+  if (target) {
+    const box = boxOf(target);
+    if (!box) return { ok: false, error: `Element "${toRef}" is not visible (zero size).` };
+    toVisible = box.visible;
+    aim = box.visible ? { x: box.x, y: box.y } : box.edge;
+  } else if (toPoint) {
+    to = { x: Number(o.toX), y: Number(o.toY) };
+  } else if (offset) {
+    to = { x: from.x + (Number(o.dx) || 0), y: from.y + (Number(o.dy) || 0) };
+  }
+  for (const p of via) if (!inWindow(p)) return outside("A path point", p);
+  if (to && !inWindow(to)) return outside("The end", to);
+  if (!target && !to) to = via[via.length - 1];
+
+  // armed before the button goes down; "probe" reads it once the pointer has moved
+  if (win.__agpDragProbe) win.removeEventListener("dragstart", win.__agpDragProbe.fn, true);
+  const probe = { ev: null, fn: (e) => { if (!probe.ev) probe.ev = e; } };
+  win.__agpDragProbe = probe;
+  win.addEventListener("dragstart", probe.fn, true);
+
+  return {
+    ok: true,
+    from,
+    to,
+    via: target || via.length === 0 || to !== via[via.length - 1] ? via : via.slice(0, -1),
+    aim,
+    toVisible,
+    viewport: { w: vw, h: vh },
+  };
+}
+
+// DOM events (untrusted) for drag and hold, when a background tab doesn't take real input in time. opts: { kind:
+// "drag" | "hold", from, to, via, button, flags (modifier keys), hold | ms }. A native drag (draggable="true") gets
+// HTML5 drag events with one DataTransfer, any other a pointer / mouse drag.
+export async function domGesture(opts) {
+  const o = opts || {};
+  const right = o.button === "right";
+  const btn = right ? 2 : 0;
+  const mask = right ? 2 : 1;
+  const flags = o.flags || {};
+  const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, Number(ms) || 0)));
+  const at = (p) => document.elementFromPoint(p.x, p.y) || document.body || document.documentElement;
+  const init = (p, buttons, extra = {}) => ({
+    bubbles: true, cancelable: true, composed: true, view: window, clientX: p.x, clientY: p.y, screenX: p.x,
+    screenY: p.y, button: btn, buttons, ...flags, ...extra,
+  });
+  const pointer = (type, el, p, buttons) => {
+    if (typeof PointerEvent === "function") {
+      el.dispatchEvent(new PointerEvent(type, init(p, buttons, { pointerId: 1, pointerType: "mouse", isPrimary: true })));
+    }
+  };
+  const mouse = (type, el, p, buttons, detail = 0) => el.dispatchEvent(new MouseEvent(type, init(p, buttons, { detail })));
+  const from = { x: Number(o.from.x), y: Number(o.from.y) };
+  const src = at(from);
+  pointer("pointerover", src, from, 0);
+  mouse("mouseover", src, from, 0);
+  pointer("pointerdown", src, from, mask);
+  mouse("mousedown", src, from, mask, 1);
+
+  if (o.kind === "hold") {
+    await sleep(o.ms);
+    const el = at(from);
+    pointer("pointerup", el, from, 0);
+    mouse("mouseup", el, from, 0, 1);
+    mouse(right ? "contextmenu" : "click", el, from, 0, 1);
+    return { ok: true, x: Math.round(from.x), y: Math.round(from.y), heldMs: Number(o.ms) || 0 };
+  }
+
+  if (Number(o.hold) > 0) await sleep(o.hold);
+  const points = [];
+  let cur = from;
+  for (const p of [...(o.via || []), o.to]) {
+    const n = Math.max(1, Math.ceil(Math.hypot(p.x - cur.x, p.y - cur.y) / 12));
+    for (let i = 1; i <= n; i += 1) points.push({ x: cur.x + ((p.x - cur.x) * i) / n, y: cur.y + ((p.y - cur.y) * i) / n });
+    cur = p;
+  }
+  const end = points[points.length - 1] || from;
+  const draggable = !right && src.closest ? src.closest('[draggable="true"]') : null;
+  if (draggable && typeof DragEvent === "function" && typeof DataTransfer === "function") {
+    const dt = new DataTransfer();
+    const dragInit = (p) => init(p, mask, { dataTransfer: dt });
+    if (!draggable.dispatchEvent(new DragEvent("dragstart", dragInit(from)))) {
+      mouse("mouseup", at(from), from, 0, 1);
+      return { ok: true, kind: "html5", x: Math.round(from.x), y: Math.round(from.y), note: "the page cancelled the drag" };
+    }
+    pointer("pointercancel", src, from, 0);
+    let over = null;
+    let canDrop = false;
+    for (const p of points) {
+      const el = at(p);
+      if (el !== over) {
+        if (over) over.dispatchEvent(new DragEvent("dragleave", dragInit(p)));
+        el.dispatchEvent(new DragEvent("dragenter", dragInit(p)));
+        over = el;
+      }
+      canDrop = !el.dispatchEvent(new DragEvent("dragover", dragInit(p)));  // a cancelled dragover allows the drop
+      draggable.dispatchEvent(new DragEvent("drag", dragInit(p)));
+    }
+    if (over && canDrop) over.dispatchEvent(new DragEvent("drop", dragInit(end)));
+    else if (over) over.dispatchEvent(new DragEvent("dragleave", dragInit(end)));
+    draggable.dispatchEvent(new DragEvent("dragend", init(end, 0, { dataTransfer: dt })));
+    return { ok: true, kind: "html5", x: Math.round(end.x), y: Math.round(end.y), dropped: canDrop };
+  }
+  for (const p of points) {
+    const el = at(p);
+    pointer("pointermove", el, p, mask);
+    mouse("mousemove", el, p, mask);
+  }
+  const el = at(end);
+  pointer("pointerup", el, end, 0);
+  mouse("mouseup", el, end, 0, 1);
+  return { ok: true, kind: "mouse", x: Math.round(end.x), y: Math.round(end.y) };
 }

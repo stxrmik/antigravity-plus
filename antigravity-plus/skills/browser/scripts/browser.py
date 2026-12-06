@@ -716,6 +716,9 @@ class BrowserHub:
     """In-memory state + persistence for the Antigravity Plus browser hub."""
 
     def __init__(self, bind: str, port: int, lan: bool) -> None:
+        # The version of the code this hub runs, read now: read on the first request instead, a hub started before an
+        # update answered with the version the update had just written, and the installer left it running old code.
+        _plugin_version()
         self.bind = bind
         self.port = port
         self.lan = lan
@@ -2593,6 +2596,48 @@ def cmd_act(args: argparse.Namespace) -> int:
             op_args["double"] = True
         if args.right:
             op_args["button"] = "right"
+        if args.modifiers:
+            op_args["modifiers"] = args.modifiers
+    elif op == "drag":
+        op_args.update(_parse_click_target(args.source))
+        if args.target is not None:
+            end = _parse_click_target(args.target)
+            if "ref" in end:
+                op_args["to"] = end["ref"]
+            else:
+                op_args["toX"], op_args["toY"] = end["x"], end["y"]
+        if args.dx is not None or args.dy is not None:
+            if args.target is not None:
+                print("drag: give either TARGET or --dx/--dy, not both", file=sys.stderr)
+                return EXIT_USER
+            op_args["dx"] = args.dx or 0.0
+            op_args["dy"] = args.dy or 0.0
+        if args.path:
+            path = [_parse_click_target(w) for w in args.path.replace(";", " ").split()]
+            if any("ref" in pt for pt in path):
+                print('drag: --path takes points "x,y x,y …"', file=sys.stderr)
+                return EXIT_USER
+            op_args["path"] = [[pt["x"], pt["y"]] for pt in path]
+        if not any(k in op_args for k in ("to", "toX", "dx", "path")):
+            print("Usage: browser.py act drag SOURCE TARGET | SOURCE --dx N --dy N | SOURCE --path \"x,y x,y\"",
+                  file=sys.stderr)
+            return EXIT_USER
+        if args.hold:
+            op_args["hold"] = args.hold
+        if args.steps:
+            op_args["steps"] = args.steps
+        if args.right:
+            op_args["button"] = "right"
+        if args.modifiers:
+            op_args["modifiers"] = args.modifiers
+    elif op == "hold":
+        op_args.update(_parse_click_target(args.target))
+        if args.ms is not None:
+            op_args["ms"] = args.ms
+        if args.right:
+            op_args["button"] = "right"
+        if args.modifiers:
+            op_args["modifiers"] = args.modifiers
     elif op == "type":
         if len(args.parts) == 1:
             op_args["text"] = args.parts[0]
@@ -2706,6 +2751,13 @@ def cmd_act(args: argparse.Namespace) -> int:
         d = data["dialog"]
         print(f"{'accepted' if data.get('accepted') else 'dismissed'} {d.get('type') or 'the'} dialog"
               + (f": {d['message']}" if d.get("message") else ""))
+    elif op == "drag" and isinstance(data.get("to"), dict):
+        fr, to = data.get("from") or {}, data["to"]
+        kind = "HTML5 drag-and-drop" if data.get("drag") == "html5" else "mouse drag"
+        print(f"{kind} from {fr.get('x')},{fr.get('y')} to {to.get('x')},{to.get('y')}"
+              + (" (the page scrolled on the way)" if data.get("scrolled") else ""))
+    elif op == "hold" and data.get("heldMs") is not None:
+        print(f"held {data['heldMs']} ms at {data.get('x')},{data.get('y')}")
     elif data.get("status"):
         print(data["status"])
     return EXIT_OK
@@ -2795,7 +2847,32 @@ def _build_parser() -> argparse.ArgumentParser:
     sp_click.add_argument("target")
     sp_click.add_argument("--double", action="store_true")
     sp_click.add_argument("--right", action="store_true")
+    sp_click.add_argument("--modifiers", default=None, help="Keys held during the click: shift, alt, ctrl, meta (cmd), "
+                                                            "joined with + (shift+alt)")
     sp_click.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+
+    sp_drag = asub.add_parser(
+        "drag", help="Drag with the mouse button down: an element (ref) or a point (x,y) to another one, by an offset "
+                     "(--dx/--dy) or along --path; HTML5 drag-and-drop too")
+    sp_drag.add_argument("source", help="Element ref (r12) or a point x,y where the drag starts")
+    sp_drag.add_argument("target", nargs="?", default=None,
+                         help="Element ref or a point x,y to drop on (an element out of view: the page scrolls)")
+    sp_drag.add_argument("--dx", type=float, default=None, help="Move by this many px right (negative: left)")
+    sp_drag.add_argument("--dy", type=float, default=None, help="Move by this many px down (negative: up)")
+    sp_drag.add_argument("--path", default=None, help='Points to pass on the way, "x,y x,y …" (the last one is the '
+                                                      "end when there's no TARGET or offset)")
+    sp_drag.add_argument("--hold", type=int, default=None, help="Hold the button this many ms before moving")
+    sp_drag.add_argument("--steps", type=int, default=None, help="Mouse moves on the way (default: by distance)")
+    sp_drag.add_argument("--right", action="store_true", help="Drag with the right button")
+    sp_drag.add_argument("--modifiers", default=None, help="Keys held during the drag: shift, alt, ctrl, meta (cmd)")
+    sp_drag.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+
+    sp_hold = asub.add_parser("hold", help="Press and hold the mouse button on an element or a point, then let go")
+    sp_hold.add_argument("target", help="Element ref (r12) or a point x,y")
+    sp_hold.add_argument("--ms", type=int, default=None, help="How long to hold (default 1000)")
+    sp_hold.add_argument("--right", action="store_true", help="Hold the right button")
+    sp_hold.add_argument("--modifiers", default=None, help="Keys held meanwhile: shift, alt, ctrl, meta (cmd)")
+    sp_hold.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
 
     sp_type = asub.add_parser("type")
     sp_type.add_argument("parts", nargs="+")

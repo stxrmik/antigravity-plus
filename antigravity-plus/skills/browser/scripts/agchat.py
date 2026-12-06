@@ -734,7 +734,7 @@ def _browser_cmd_activity(cmd: str) -> Tuple[str, str]:
         return "page_read", "page"
     # sub == "act"
     op_m = re.search(
-        r"""\b(click|type|open|scroll|hover|select|wait|key|back|forward|reload|close|activate|eval)\b(.*)$""",
+        r"""\b(click|drag|hold|type|open|scroll|hover|select|wait|key|back|forward|reload|close|activate|eval)\b(.*)$""",
         rest,
         re.I,
     )

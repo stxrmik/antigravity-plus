@@ -38,6 +38,7 @@ const attachingTabs = new Map();
 const consoleBuffers = new Map();
 const networkBuffers = new Map();
 const networkInFlight = new Map();
+const draggedData = new Map();  // tabId -> the drag the page started while drags are intercepted (Input.dragIntercepted)
 
 function pushRing(map, tabId, entry) {
   let buf = map.get(tabId);
@@ -98,6 +99,11 @@ function handleDebuggerEvent(source, method, params) {
 
   if (method === "Page.javascriptDialogClosed") {
     openDialogs.delete(tabId);
+    return;
+  }
+
+  if (method === "Input.dragIntercepted") {
+    draggedData.set(tabId, (params && params.data) || null);
     return;
   }
 
@@ -198,6 +204,7 @@ function handleDebuggerDetach(source) {
   if (tabId) {
     attachedTabs.delete(tabId);
     openDialogs.delete(tabId);
+    draggedData.delete(tabId);
   }
 }
 
@@ -431,14 +438,26 @@ export async function mouseMove(tabId, x, y, { timeoutMs = 0 } = {}) {
   }, { timeoutMs });
 }
 
-export async function mouseClick(tabId, x, y, { button = "left", double = false, timeoutMs = 0 } = {}) {
-  const btn = button === "right" ? "right" : "left";
-  const btnMask = btn === "right" ? 2 : 1;
-  await sendCommand(tabId, "Runtime.evaluate", {
-    expression: `(() => { for (const el of document.querySelectorAll("[data-agp-overlay]")) el.setAttribute("data-agp-click-through", "1"); })()`,
+// The extension's overlay («Antigravity is working here», its Stop button) lets real input through while `fn` runs.
+export async function withClickThrough(tabId, fn) {
+  const mark = (on) => sendCommand(tabId, "Runtime.evaluate", {
+    expression: on
+      ? `(() => { for (const el of document.querySelectorAll("[data-agp-overlay]")) el.setAttribute("data-agp-click-through", "1"); })()`
+      : `(() => { for (const el of document.querySelectorAll("[data-agp-overlay]")) el.removeAttribute("data-agp-click-through"); })()`,
     returnByValue: true,
   }).catch(() => {});
+  await mark(true);
   try {
+    return await fn();
+  } finally {
+    await mark(false);
+  }
+}
+
+export async function mouseClick(tabId, x, y, { button = "left", double = false, modifiers = 0, timeoutMs = 0 } = {}) {
+  const btn = button === "right" ? "right" : "left";
+  const btnMask = btn === "right" ? 2 : 1;
+  await withClickThrough(tabId, async () => {
     await mouseMove(tabId, x, y, { timeoutMs });
     const clicks = double ? 2 : 1;
     for (let count = 1; count <= clicks; count += 1) {
@@ -449,6 +468,7 @@ export async function mouseClick(tabId, x, y, { button = "left", double = false,
         button: btn,
         buttons: btnMask,
         clickCount: count,
+        modifiers,
       }, { timeoutMs });
       await sendCommand(tabId, "Input.dispatchMouseEvent", {
         type: "mouseReleased",
@@ -457,14 +477,36 @@ export async function mouseClick(tabId, x, y, { button = "left", double = false,
         button: btn,
         buttons: 0,
         clickCount: count,
+        modifiers,
       }, { timeoutMs });
     }
-  } finally {
-    await sendCommand(tabId, "Runtime.evaluate", {
-      expression: `(() => { for (const el of document.querySelectorAll("[data-agp-overlay]")) el.removeAttribute("data-agp-click-through"); })()`,
-      returnByValue: true,
-    }).catch(() => {});
-  }
+  });
+}
+
+// The CDP half of gesture.js's io (drag, hold); background.js adds the page half (dragStarted, locate).
+export function gestureIO(tabId, { timeoutMs = 0 } = {}) {
+  return {
+    mouse: (type, x, y, extra = {}) => sendCommand(tabId, "Input.dispatchMouseEvent", { type, x, y, ...extra }, { timeoutMs }),
+    drag: (type, x, y, data, modifiers = 0) =>
+      sendCommand(tabId, "Input.dispatchDragEvent", { type, x, y, data, modifiers }, { timeoutMs }),
+    intercept: async (enabled) => {
+      draggedData.delete(tabId);
+      try {
+        await sendCommand(tabId, "Input.setInterceptDrags", { enabled: Boolean(enabled) }, { timeoutMs });
+        return true;
+      } catch (err) {
+        if (err && (err.code === "dialog" || err.code === "page_busy")) throw err;
+        return false;  // a Chrome that can't: plain mouse moves
+      }
+    },
+    dragData: () => {
+      const data = draggedData.get(tabId) || null;
+      draggedData.delete(tabId);
+      return data;
+    },
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0))),
+    now: () => Date.now(),
+  };
 }
 
 export async function mouseWheel(tabId, x, y, dx = 0, dy = 500, { timeoutMs = 0 } = {}) {

@@ -277,6 +277,22 @@ finally:
         if v is not None:
             os.environ[k] = v
 
+# a hub tells the installer the version of the code it runs — read when it starts, not on the first request (a hub
+# started before an update answered with the version the update had just written, and was left running old code)
+ver_dir = os.path.join(SP, "ver-plugin")
+os.makedirs(ver_dir, exist_ok=True)
+with open(os.path.join(ver_dir, "plugin.json"), "w", encoding="utf-8") as f:
+    f.write('{"name": "antigravity-plus", "version": "9.9.1"}')
+real_plugin, B.PLUGIN, B._PLUGIN_VERSION_CACHE = B.PLUGIN, ver_dir, None
+try:
+    B.BrowserHub(bind="127.0.0.1", port=0, lan=False)
+    with open(os.path.join(ver_dir, "plugin.json"), "w", encoding="utf-8") as f:
+        f.write('{"name": "antigravity-plus", "version": "9.9.2"}')
+    told = B._plugin_version()
+finally:
+    B.PLUGIN, B._PLUGIN_VERSION_CACHE = real_plugin, None
+check("the hub's version is the one it started with, even after plugin.json changes", told == "9.9.1", told)
+
 # ── 5. MCP: the owner from a tools/call _meta, activate's focus, and what the tools tell the agent ──
 sys.path.insert(0, os.path.join(PLUGIN, "mcp"))
 import server as S  # noqa: E402

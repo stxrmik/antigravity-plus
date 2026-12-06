@@ -5,6 +5,7 @@
 
 import { AgentTabs, TabQueues, cleanOwner, pickTab, routeCommand } from "./agent_tabs.js";
 import * as cdp from "./cdp.js";
+import * as gesture from "./gesture.js";
 import { createChatManager } from "./chat.js";
 import { createHubManager, selectHubUpdate } from "./hubs.js";
 import {
@@ -15,7 +16,7 @@ import {
   normalizeSiteEntry,
   normalizeSiteList,
 } from "./js_policy.js";
-import { parseKeyCombo } from "./keys.js";
+import { parseKeyCombo, parseModifiers } from "./keys.js";
 import { SELF_UPDATE_KEY, SETTLE_MS, selfUpdatePlan } from "./self_update.js";
 import { mountOrUpdateOverlay, unmountOverlay } from "./overlay.js";
 import {
@@ -24,10 +25,12 @@ import {
   checkTextPresence,
   collectSnapshot,
   domClick,
+  domGesture,
   domHover,
   domKey,
   domScroll,
   domType,
+  dragPage,
   getViewportCenter,
   resolveRef,
   selectOption,
@@ -1066,6 +1069,42 @@ async function realInput(tab, real, dom) {
   }
 }
 
+// Keys held during a click, drag or hold ("shift", "alt+shift"…): an unknown word fails the op with the known ones.
+function modifierKeys(spec) {
+  try {
+    return parseModifiers(spec);
+  } catch (err) {
+    throw new OpError("failed", String(err && err.message ? err.message : err));
+  }
+}
+
+// Where a drag goes: `to` is an element ref or a point "x,y" (or toX / toY); `path` is points "x,y x,y …" or [[x, y]…].
+function dragEnds(args) {
+  const pt = /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/;
+  const to = typeof args.to === "string" ? args.to.trim() : "";
+  const m = to.match(pt);
+  let via = [];
+  if (Array.isArray(args.path)) {
+    via = args.path.map((p) => (Array.isArray(p) ? [Number(p[0]), Number(p[1])] : [Number(p && p.x), Number(p && p.y)]));
+  } else if (typeof args.path === "string" && args.path.trim()) {
+    via = args.path.trim().split(/\s+/).map((w) => {
+      const pm = w.match(pt);
+      return pm ? [Number(pm[1]), Number(pm[2])] : [NaN, NaN];
+    });
+  }
+  return {
+    toRef: m ? "" : to,
+    toX: m ? Number(m[1]) : args.toX,
+    toY: m ? Number(m[2]) : args.toY,
+    via,
+  };
+}
+
+function clampMs(value, min, max, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) && value !== "" && value != null ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+}
+
 // ctx: { owner: who sent the command ("" unknown), parent: a subagent's parent agent, route: routeCommand()'s answer
 // (agent_tabs.js) }.
 async function dispatchOp(op, args, onTabActive = null, budgetMs = 0, ctx = {}) {
@@ -1352,6 +1391,7 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0, ctx = {}) 
       const tab = await resolveTargetTab(args.tabId, ctx);
       const button = args.button === "right" ? "right" : "left";
       const dbl = Boolean(args.double);
+      const mods = modifierKeys(args.modifiers);
       const viaDom = async (note) => {
         const res = await execInTopFrame(tab.id, domClick, [{
           ref: args.ref || "",
@@ -1359,6 +1399,7 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0, ctx = {}) 
           y: args.y,
           button,
           double: dbl,
+          flags: mods.flags,
         }]);
         if (!res || !res.ok) {
           throw new OpError("failed", (res && res.error) || "DOM click failed.");
@@ -1370,7 +1411,7 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0, ctx = {}) 
         const armed = args.ref
           ? await execInTopFrame(tab.id, armClickProbe, [args.ref, button]).catch(() => null)
           : null;
-        await cdp.mouseClick(tab.id, x, y, { button, double: dbl, timeoutMs });
+        await cdp.mouseClick(tab.id, x, y, { button, double: dbl, modifiers: mods.mask, timeoutMs });
         if (armed && armed.ok) {
           let probe = { hit: true, covered: false, elRemoved: false, disabled: false };
           try {
@@ -1400,6 +1441,112 @@ async function dispatchOp(op, args, onTabActive = null, budgetMs = 0, ctx = {}) 
           throw new OpError("failed", (res && res.error) || "DOM hover failed.");
         }
         return tabResult(tab, { x: res.x, y: res.y, input: "dom", note: DOM_FALLBACK_NOTE });
+      });
+    }
+
+    case "drag": {
+      const tab = await resolveTargetTab(args.tabId, ctx);
+      const button = args.button === "right" ? "right" : "left";
+      const mods = modifierKeys(args.modifiers);
+      const holdMs = clampMs(args.hold, 0, 10000, 0);
+      const { toRef, toX, toY, via } = dragEnds(args);
+      const plan = await execInTopFrame(tab.id, dragPage, [{
+        mode: "plan",
+        ref: args.ref || "",
+        x: args.x,
+        y: args.y,
+        toRef,
+        toX,
+        toY,
+        dx: args.dx,
+        dy: args.dy,
+        via,
+      }]);
+      if (!plan || !plan.ok) throw new OpError("failed", (plan && plan.error) || "Drag failed.");
+      const deadline = Date.now() + (budgetMs > 0 ? Math.max(1000, budgetMs - 500) : 30000);
+      const label = toRef ? `Element "${toRef}"` : "";
+      return realInput(tab, async (timeoutMs) => {
+        const io = {
+          ...cdp.gestureIO(tab.id, { timeoutMs }),
+          dragStarted: async () => {
+            const res = await execInTopFrame(tab.id, dragPage, [{ mode: "probe" }]).catch(() => null);
+            return Boolean(res && res.started);
+          },
+          locate: () => execInTopFrame(tab.id, dragPage, [{ mode: "locate", ref: toRef }]),
+        };
+        const res = await cdp.withClickThrough(tab.id, () => gesture.drag(io, {
+          from: plan.from,
+          to: plan.to,
+          via: plan.via,
+          aim: plan.aim,
+          locate: toRef ? io.locate : null,
+          label,
+          button,
+          modifiers: mods.mask,
+          hold: holdMs,
+          steps: args.steps,
+          deadline,
+        }));
+        return tabResult(tab, {
+          from: res.from,
+          to: res.to,
+          drag: res.kind,
+          moves: res.moves,
+          ...(res.scrolled ? { scrolled: true } : {}),
+          input: "cdp",
+          ...(res.note ? { note: res.note } : {}),
+        });
+      }, async () => {
+        if (toRef && !plan.toVisible) {
+          throw new OpError(
+            "failed",
+            `Element "${toRef}" is out of view, and this background tab doesn't take real input in time (DOM ` +
+              "events can't make the page scroll while dragging): scroll so both ends fit (browser_act scroll), or " +
+              "browser_act activate shows the tab in its window (it switches the user's tab: only then).",
+          );
+        }
+        const res = await execInTopFrame(tab.id, domGesture, [{
+          kind: "drag",
+          from: plan.from,
+          to: plan.to || plan.aim,
+          via: plan.via,
+          button,
+          flags: mods.flags,
+          hold: holdMs,
+        }], { timeoutMs: holdMs + cdp.limits.scriptMs });
+        if (!res || !res.ok) throw new OpError("failed", (res && res.error) || "DOM drag failed.");
+        return tabResult(tab, {
+          from: plan.from,
+          to: { x: res.x, y: res.y },
+          drag: res.kind,
+          input: "dom",
+          note: [DOM_FALLBACK_NOTE, res.note].filter(Boolean).join("; "),
+        });
+      });
+    }
+
+    case "hold": {
+      const tab = await resolveTargetTab(args.tabId, ctx);
+      const button = args.button === "right" ? "right" : "left";
+      const mods = modifierKeys(args.modifiers);
+      const ms = clampMs(args.ms, 1, 60000, 1000);
+      if (budgetMs > 0 && ms > budgetMs - 1000) {
+        throw new OpError("failed", `A ${ms} ms hold doesn't fit in the call's time; pass a longer timeout.`);
+      }
+      return realInput(tab, async (timeoutMs) => {
+        const { x, y } = await resolveCoordinates(tab.id, args);
+        const io = cdp.gestureIO(tab.id, { timeoutMs });
+        const res = await cdp.withClickThrough(tab.id, () => gesture.hold(io, {
+          x, y, ms, button, modifiers: mods.mask,
+        }));
+        return tabResult(tab, { x: res.x, y: res.y, heldMs: res.heldMs, input: "cdp" });
+      }, async () => {
+        const { x, y } = await resolveCoordinates(tab.id, args);
+        const res = await execInTopFrame(tab.id, domGesture, [{
+          kind: "hold", from: { x, y }, button, flags: mods.flags, ms,
+        }], { timeoutMs: ms + cdp.limits.scriptMs });
+        if (!res || !res.ok) throw new OpError("failed", (res && res.error) || "DOM hold failed.");
+        return tabResult(tab, { x: res.x, y: res.y, heldMs: res.heldMs, input: "dom", note: DOM_FALLBACK_NOTE });
       });
     }
 

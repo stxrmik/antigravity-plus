@@ -2,8 +2,9 @@
 name: browser
 description: >-
   Drives real Chrome browsers on this computer or on other devices of the local network (LAN) through the bundled
-  hub and Manifest V3 Chrome extension: open URLs, read accessibility trees and page text, click, type, press keys,
-  scroll, select, wait, take screenshots, and inspect console and network logs. Always knows whether a browser is
+  hub and Manifest V3 Chrome extension: open URLs, read accessibility trees and page text, click, drag (sliders,
+  sortable lists, boards, canvases, HTML5 drag-and-drop), press and hold, type, press keys, scroll, select, wait, take
+  screenshots, and inspect console and network logs. Always knows whether a browser is
   local or remote (with IP and name) and rewrites localhost URLs to the hub's LAN IP for remote devices. Use when
   the user asks to open, inspect, test or interact with a web app in a real Chrome browser, on another computer or
   device on the LAN («открой в браузере», «проверь в Chrome», «открой на ноутбуке», «кликни на странице», /browser).
@@ -74,9 +75,23 @@ Prefer the MCP tools `browser_list`, `browser_page`, and `browser_act` when avai
    - a LAN device → `browser.py pair` with the hub address.
 2. **Inspect the page:** `browser_page` with `action="tree"` (`browser.py page --tree`) to get interactive refs
    (`[r12]`, `[r13]`, …), or `action="find"` / `action="text"` / `action="console"` / `action="network"`.
-3. **Act by ref:** `browser_act` (`browser.py act`) — `open`, `click`, `type`, `key`, `scroll`, `hover`, `select`,
-   `wait`, `back`/`forward`/`reload`, `close`, `activate` (only when the user asks to see the tab), `eval` (only when
-   **Allow JavaScript** is toggled on in the extension), `dialog`. Pass your `tab` on every call (see below).
+3. **Act by ref:** `browser_act` (`browser.py act`) — `open`, `click`, `drag`, `hold`, `type`, `key`, `scroll`, `hover`,
+   `select`, `wait`, `back`/`forward`/`reload`, `close`, `activate` (only when the user asks to see the tab), `eval`
+   (only when **Allow JavaScript** is toggled on in the extension), `dialog`. Pass your `tab` on every call (see below).
+   - `drag` — with the mouse button down, from `ref` (or `x`,`y`) to `to` (an element ref, or a point `"x,y"`), by
+     `dx`/`dy`, or along `path` `"x,y x,y …"` (drawing, a gesture; without `to`/offset its last point is the end).
+     CLI: `act drag r4 r9`, `act drag r4 --dx 200`, `act drag 100,200 --path "150,220 200,200"`. Works for sliders,
+     sortable lists, boards, maps, canvases and native HTML5 drag-and-drop (the result says `drag: html5` or `mouse`).
+     A target element out of view: the pointer waits at the edge until the page scrolls it in (`scrolled` in the
+     result). Points are viewport px from a screenshot or the tree; a point outside the window is refused — scroll
+     first. Options: `hold` (ms to hold before moving — pages that start a drag only after a press-and-hold), `steps`
+     (mouse moves on the way), `right`, `modifiers`. A drag that can't finish is undone (cancelled, or the pointer goes
+     back to where it started and lets go there). Elements with `draggable="true"` are `draggable` in the tree.
+   - `hold` — press and hold on `ref` (or `x`,`y`) for `ms` (default 1000), then let go: long-press menus,
+     «hold to confirm» buttons. A hold over 20 s gets a longer call timeout by itself.
+   - `modifiers` — keys held during a `click`, `drag` or `hold`: `shift`, `alt`, `ctrl`, `meta` (cmd), joined with
+     `+` (`shift+alt`): Shift+click to select a range, Alt+drag to copy, Cmd+click.
+   - Check the result with a `shot` or `text`: a page may take the drop somewhere else than meant.
    - Code `dialog`: the tab shows an alert, confirm, prompt or «Leave site?» and does nothing else until it is
      answered. `dialog` dismisses it (Cancel / Stay on page); `accept` confirms — for «Leave site?» that drops the
      page's unsaved changes, so ask the user first. Or carry on in a new tab: `open` with `new`.
@@ -90,7 +105,7 @@ By default, `open` creates or reuses a tab inside the **Antigravity** tab group 
 ### Background tabs and several agents
 
 - **Work in the background.** Pages open in background tabs; the user's tab stays as it is and Chrome's window is never
-  raised. Clicks, typing, keys, scrolling and screenshots work in a background tab and in a minimized window too
+  raised. Clicks, drags, typing, keys, scrolling and screenshots work in a background tab and in a minimized window too
   (real input, not DOM events). `activate` switches the user's tab and `focus` (on `open` / `activate`) also brings
   Chrome to the front — only when the user asks to see a page (on Windows Chrome just flashes on the taskbar while
   another app is in front).

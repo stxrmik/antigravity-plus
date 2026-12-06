@@ -201,3 +201,19 @@ export function parseKeyCombo(spec) {
 
   throw new Error(`Unsupported key "${mainToken}" in combo "${raw}".`);
 }
+
+// Keys held down during a click, drag or hold: "shift", "alt+shift", "cmd"… → the CDP bitmask (`mask`) and the
+// MouseEvent flags a DOM event needs (`flags`). An unknown word is an error that names the known ones.
+export function parseModifiers(spec) {
+  const flags = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
+  const flag = { 1: "altKey", 2: "ctrlKey", 4: "metaKey", 8: "shiftKey" };
+  let mask = 0;
+  for (const word of String(spec || "").split(/[+,\s]+/).map((w) => w.trim().toLowerCase()).filter(Boolean)) {
+    if (!Object.prototype.hasOwnProperty.call(MODIFIER_BITS, word)) {
+      throw new Error(`Unknown modifier key "${word}": use shift, alt (option), ctrl or meta (cmd), joined with "+".`);
+    }
+    mask |= MODIFIER_BITS[word];
+    flags[flag[MODIFIER_BITS[word]]] = true;
+  }
+  return { mask, flags };
+}
