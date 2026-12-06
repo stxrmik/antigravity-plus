@@ -361,7 +361,39 @@ if node_info:
     node_code = f"""
 import assert from 'node:assert/strict';
 import {{ readFileSync }} from 'node:fs';
-import {{ SAFE_TOGGLES, validateTogglePayload, validateLspTarget, registerRoutes }} from {json.dumps(server_url)};
+import {{ SAFE_TOGGLES, validateTogglePayload, validateLspTarget, registerRoutes, pythonCandidates, pickPython,
+         probePython }} from {json.dumps(server_url)};
+import {{ writeFileSync }} from 'node:fs';
+
+// 0. Which Python: the installer's pin first, then the usual names; each one is run, not just looked up — on Windows
+// `py` / `python` may be a launcher without a Python 3 or the Microsoft Store's stub (the panel used to take those)
+const PY = {json.dumps(sys.executable)};
+const pinFile = {json.dumps(os.path.join(SP, "python.json"))};
+const fallbacks = [['py', ['-3']], ['python3', []]];
+writeFileSync(pinFile, JSON.stringify({{ command: PY, args: ['-X', 'utf8'] }}));
+assert.deepEqual(pythonCandidates(pinFile, fallbacks), [[PY, ['-X', 'utf8']], ...fallbacks]);
+writeFileSync(pinFile, '{{ not json');
+assert.deepEqual(pythonCandidates(pinFile, fallbacks), fallbacks, 'a broken pin: the usual names');
+assert.deepEqual(pythonCandidates(pinFile + '.missing', fallbacks), fallbacks, 'no pin: the usual names');
+const missing = ['/nonexistent/agp-python', []];
+const storeStub = [PY, ['-c', 'import sys; sys.stderr.write("Python was not found; run without arguments to install from the Microsoft Store"); sys.exit(9009)']];
+const noPython3 = [PY, ['-c', 'import sys; sys.exit(1)']];
+const tooOld = [PY, ['-c', 'print(False)']];
+const good = [PY, []];
+assert.equal((await probePython(missing)).why, 'not found');
+assert.equal((await probePython(storeStub)).why, "the Microsoft Store's stub, not a Python");
+assert.equal((await probePython(noPython3)).why, 'exit 1');
+assert.equal((await probePython(tooOld)).why, 'older than 3.8');
+assert.ok((await probePython(good)).ok);
+assert.deepEqual(await pickPython([missing, storeStub, noPython3, tooOld, good]), good, 'the first one that runs');
+let noneErr = null;
+try {{ await pickPython([missing, storeStub]); }} catch (e) {{ noneErr = e; }}
+assert.ok(noneErr && noneErr.message.includes('/nonexistent/agp-python — not found')
+          && noneErr.message.includes("Microsoft Store's stub") && noneErr.message.includes('installer again'),
+          'none runs: says what was tried ' + (noneErr && noneErr.message));
+const order = [];
+await pickPython([['a', []], ['b', []], ['c', []]], async (c) => {{ order.push(c[0]); return {{ ok: c[0] === 'b', why: 'x' }}; }});
+assert.deepEqual(order, ['a', 'b'], 'stops at the first that works');
 
 // 1. Allowlist contents
 const expectedAllowed = [
@@ -440,7 +472,8 @@ console.log('NODE_SIDECAR_OK');
         f.write(node_code)
     node_env = dict(os.environ, **node_extra_env)
     nr = subprocess.run([node_bin, node_test], env=node_env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
-    check("server.mjs allowlist, 400 rejections, toggle persistence & /api/status route pass in Node",
+    check("server.mjs: the Python it runs is one that works (the installer's pin, else the first name that starts "
+          "a Python 3.8+, never a Store stub), allowlist, 400 rejections, toggle persistence & /api/status in Node",
           nr.returncode == 0 and "NODE_SIDECAR_OK" in nr.stdout,
           nr.stdout + nr.stderr)
 else:

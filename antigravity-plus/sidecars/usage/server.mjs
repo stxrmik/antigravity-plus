@@ -50,10 +50,69 @@ export const TOGGLE_CLI_KEYS = Object.freeze({
 
 export const SAFE_TOGGLES = new Set(Object.keys(TOGGLE_CLI_KEYS));
 
-// The sidecar inherits Antigravity's PATH; fall back to the usual locations anyway. Windows: the py launcher.
+// Which Python runs the panel's scripts: first the one the installer checked (python.json, by its absolute path —
+// Antigravity's PATH is its own), then the usual names. Each is tried by running it once, as the installer does: on
+// Windows `py` or `python` may be a launcher without a Python 3 or the Microsoft Store's stub, which starts no Python,
+// and the first command that merely existed used to be taken.
+const PYTHON_PIN = fileURLToPath(new URL('./python.json', import.meta.url));
 const PYTHONS = process.platform === 'win32'
   ? [['py', ['-3', '-X', 'utf8']], ['python', ['-X', 'utf8']], ['python3', ['-X', 'utf8']]]
   : [['python3', []], ['/usr/bin/python3', []], ['/opt/homebrew/bin/python3', []], ['/usr/local/bin/python3', []]];
+const PYTHON_PROBE = 'import sys; print(sys.version_info >= (3, 8))';
+
+export function pythonCandidates(pinFile = PYTHON_PIN, fallbacks = PYTHONS) {
+  const out = [];
+  try {
+    const pin = JSON.parse(readFileSync(pinFile, 'utf8'));
+    if (pin && typeof pin.command === 'string' && pin.command) {
+      out.push([pin.command, Array.isArray(pin.args) ? pin.args.map(String) : []]);
+    }
+  } catch {
+    // no pin (an older installer) or a broken one: the usual names
+  }
+  return [...out, ...fallbacks];
+}
+
+// { ok } or { ok: false, why }: does this command start a Python 3.8+?
+export function probePython([cmd, flags]) {
+  return new Promise((resolve) => {
+    execFile(cmd, [...flags, '-c', PYTHON_PROBE], { timeout: 15000, windowsHide: true }, (err, stdout, stderr) => {
+      const out = String(stdout || '').trim();
+      if (!err && out === 'True') return resolve({ ok: true });
+      const said = String(stderr || '').trim().split(/\r?\n/)[0].slice(0, 160);
+      let why;
+      if (err && err.code === 'ENOENT') why = 'not found';
+      else if (out === 'False') why = 'older than 3.8';
+      else if ((err && err.code === 9009) || /Microsoft Store/i.test(said)) why = "the Microsoft Store's stub, not a Python";
+      else why = `exit ${err ? err.code : '?'}${said ? `: ${said}` : ''}`;
+      resolve({ ok: false, why });
+    });
+  });
+}
+
+export async function pickPython(candidates, probe = probePython) {
+  const tried = [];
+  for (const c of candidates) {
+    const res = await probe(c);
+    if (res.ok) return c;
+    tried.push(`${[c[0], ...c[1]].join(' ')} — ${res.why}`);
+  }
+  throw new Error(
+    `No Python 3.8+ for the Control Center: ${tried.join('; ')}. Run the plugin's installer again ` +
+      '(install.cmd on Windows, ./install.sh elsewhere): it saves the Python it checked for the panel.',
+  );
+}
+
+let chosenPython = null;  // the promise of pickPython's answer, kept while it works
+function python() {
+  if (!chosenPython) {
+    chosenPython = pickPython(pythonCandidates()).catch((e) => {
+      chosenPython = null;
+      throw e;
+    });
+  }
+  return chosenPython;
+}
 
 class NotFound extends Error {}
 
@@ -89,29 +148,27 @@ function jsonHttpResponse(ResponseClass, status, payload) {
   return { status, contentType: 'application/json', body };
 }
 
-function runPython(scriptPath, args, { parseJson = true, timeout = 30000 } = {}) {
+async function runPython(scriptPath, args, { parseJson = true, timeout = 30000 } = {}) {
+  const [cmd, flags] = await python();
   return new Promise((resolve, reject) => {
-    const attempt = (i) => {
-      execFile(
-        PYTHONS[i][0],
-        [...PYTHONS[i][1], '-I', scriptPath, ...args],
-        { timeout, maxBuffer: 64 * 1024 * 1024 },
-        (err, stdout, stderr) => {
-          if (err && err.code === 'ENOENT' && i + 1 < PYTHONS.length) return attempt(i + 1);
-          if (err) {
-            const msg = (stderr || err.message || '').trim().slice(0, 400);
-            return reject(err.code === 2 ? new NotFound(msg) : new Error(msg || `${scriptPath} failed`));
-          }
-          if (!parseJson) return resolve(stdout);
-          try {
-            resolve(JSON.parse(stdout));
-          } catch {
-            reject(new Error('Python script returned invalid JSON'));
-          }
+    execFile(
+      cmd,
+      [...flags, '-I', scriptPath, ...args],
+      { timeout, maxBuffer: 64 * 1024 * 1024, windowsHide: true },
+      (err, stdout, stderr) => {
+        if (err && err.code === 'ENOENT') chosenPython = null;  // that Python is gone: pick again next time
+        if (err) {
+          const msg = (stderr || err.message || '').trim().slice(0, 400);
+          return reject(err.code === 2 ? new NotFound(msg) : new Error(msg || `${scriptPath} failed`));
         }
-      );
-    };
-    attempt(0);
+        if (!parseJson) return resolve(stdout);
+        try {
+          resolve(JSON.parse(stdout));
+        } catch {
+          reject(new Error('Python script returned invalid JSON'));
+        }
+      }
+    );
   });
 }
 

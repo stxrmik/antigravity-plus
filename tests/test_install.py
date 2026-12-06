@@ -28,6 +28,15 @@ check("install succeeds", r.returncode == 0 and "Installed Antigravity Plus" in 
 check("…and ends with the doctor's check of the installed plugin", "Antigravity check:" in r.stdout
       and "skipped: AGP_INSTALL_DOCTOR" not in r.stdout and re.search(r"(✅|❌|⚠️)", r.stdout.split("Antigravity check:")[-1]),
       r.stdout.split("Antigravity check:")[-1][:600])
+# the Control Center (a Node sidecar) runs Python itself: the installer pins the interpreter it checked, by path
+pin_path = os.path.join(DEST, "sidecars", "usage", "python.json")
+pin = json.load(open(pin_path, encoding="utf-8")) if os.path.isfile(pin_path) else {}
+pin_run = subprocess.run([pin.get("command") or "-", *(pin.get("args") or []), "-c", "print(40 + 2)"], capture_output=True,
+                         text=True, encoding="utf-8", errors="replace", timeout=30) if pin.get("command") else None
+check("the installer pins the Python it checked for the Control Center: an absolute path that runs, -X utf8 on "
+      "Windows, without py's -3",
+      os.path.isabs(pin.get("command") or "") and pin_run is not None and pin_run.stdout.strip() == "42"
+      and pin.get("args") == (["-X", "utf8"] if os.name == "nt" else []), (pin, pin_run and pin_run.stderr))
 visible = lambda d: sorted(n for n in os.listdir(d) if not n.startswith("."))  # Finder's .DS_Store isn't a skill
 check("the plugin is copied", os.path.isfile(os.path.join(DEST, "plugin.json")) and
       visible(os.path.join(DEST, "skills")) == visible(os.path.join(PLUGIN, "skills")))
@@ -252,6 +261,19 @@ check("module browser installs sidecars/browser/sidecar.json (without usage side
 vendor_delegate = os.path.join(DEST, "skills", "browser", "scripts", "vendor", "delegate.py")
 check("module browser installs vendor copy of delegate.py for agchat",
       os.path.isfile(vendor_delegate), vendor_delegate)
+pin_tmp = os.path.join(SP, "pin")
+os.makedirs(os.path.join(pin_tmp, "sidecars", "usage"), exist_ok=True)
+_real_exe = inst_mod.python_executable
+inst_mod.python_executable = lambda command: sys.executable  # as `py -3 -X utf8` would answer on Windows
+try:
+    inst_mod.write_python_pin(pin_tmp, "py -3 -X utf8")
+finally:
+    inst_mod.python_executable = _real_exe
+inst_mod.write_python_pin(os.path.join(SP, "pin-none"), "python3")
+pin2 = json.load(open(os.path.join(pin_tmp, "sidecars", "usage", "python.json"), encoding="utf-8"))
+check("… `py -3 -X utf8` pins python.exe with -X utf8 (py's -3 dropped); no Control Center installed, no pin",
+      pin2 == {"command": sys.executable, "args": ["-X", "utf8"]} and not os.path.exists(os.path.join(SP, "pin-none")),
+      pin2)
 tmp_sc = os.path.join(SP, "sc-win")
 os.makedirs(os.path.join(tmp_sc, "sidecars", "browser"), exist_ok=True)
 os.makedirs(os.path.join(tmp_sc, "sidecars", "usage"), exist_ok=True)

@@ -3,7 +3,7 @@
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxP8mnHaPyzb/yozbHTGB9VqMOj7eACZppx/ThShmYxMak7e3sqJfT+0kbONbfXxBeSKzBuwDavuzbEKH9pmlhn8tSIhhGSnoqXORFdKIae3MZU/Kfvc4mDsTUsoCfEXEjarE0numwBdfox4lSWnCIzvv29PtE9qIAowHtU3ZLgwXWlFFjKF02TW/TV73YB+NmTEHiOkRZk6SvP57/is6FRLE9P8vQH8MCwR4L5jxTquSRs1ObpvCy1sx6LtuwzK9o3PHJ3PYNik1n2dSabQxb8B0lW887oNDKp3sH9eIifwhFzm4T3UHz2ILGtbXbPONfuaRJ4PSxUdMkSlCqG13jQIDAQAB",
   "name": "__MSG_extName__",
   "description": "__MSG_extDescription__",
-  "version": "0.36.0",
+  "version": "0.36.1",
   "default_locale": "en",
   "minimum_chrome_version": "116",
   "permissions": [

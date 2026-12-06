@@ -315,6 +315,31 @@ def python_command() -> Optional[str]:
     return None
 
 
+def python_executable(command: str) -> Optional[str]:
+    """The absolute path of the interpreter `command` starts (its sys.executable): `py -3` → the python.exe it picks."""
+    try:
+        r = subprocess.run(command.split() + ["-c", "import sys; print(sys.executable)"], capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    exe = r.stdout.strip() if r.returncode == 0 else ""
+    return exe if exe and os.path.isabs(exe) else None
+
+
+def write_python_pin(dest: str, python: str) -> None:
+    """sidecars/usage/python.json: the Python the installer checked, by its absolute path, for the Control Center. The
+    panel (a Node sidecar) runs Python itself and Antigravity's PATH is its own: there `py` or `python` may be another
+    Python, a launcher without a Python 3, or the Microsoft Store's stub that starts none."""
+    folder = os.path.join(dest, "sidecars", "usage")
+    exe = python_executable(python) if os.path.isdir(folder) else None
+    if not exe:
+        return
+    flags = [p for p in python.split()[1:] if not re.fullmatch(r"-\d+(?:\.\d+)?(?:-\d+)?", p)]  # `-3`: py's only
+    with open(os.path.join(folder, "python.json"), "w", encoding="utf-8") as f:
+        json.dump({"command": exe, "args": flags}, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+
+
 def write_hooks(dest: str, python: str) -> None:
     path = os.path.join(dest, "hooks.json")
     with open(path, encoding="utf-8") as f:
@@ -803,8 +828,9 @@ def stage_rules(root: str) -> int:
 
 
 def stage_python(root: str, python: str) -> None:
-    """Step 3: hooks.json and mcp_config.json start this computer's Python."""
+    """Step 3: hooks.json, mcp_config.json and the sidecars start this computer's Python."""
     dest = os.path.join(root, "antigravity-plus")
+    write_python_pin(dest, python)
     if python != "python3":
         write_hooks(dest, python)
         write_mcp(dest, python)
