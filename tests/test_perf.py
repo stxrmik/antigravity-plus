@@ -166,8 +166,10 @@ check(
     (rc_cmp, data_cmp, err_cmp),
 )
 
-# Identical noisy script: alternates 5ms / 35ms across consecutive invocations.
+# Identical noisy script: alternates 5 ms / 200 ms across consecutive invocations.
 # ABBA interleaving balances periodic noise across both identical sides so IQRs overlap & noisy=True.
+# The gap must dwarf Python's own start (~100–300 ms on Windows runners): with 5 / 35 ms the IQR/median stayed
+# near perf.py's 0.25 threshold there, and Windows CI jobs failed now and then.
 noisy_script = os.path.join(SP, "noisy_toggle.py")
 toggle_state = os.path.join(SP, "noisy_toggle.txt")
 with open(noisy_script, "w", encoding="utf-8") as fh:
@@ -177,7 +179,7 @@ with open(noisy_script, "w", encoding="utf-8") as fh:
         "n = int(open(p, encoding='utf-8').read()) if os.path.exists(p) else 0\n"
         "with open(p, 'w', encoding='utf-8') as f:\n"
         "    f.write(str(n + 1))\n"
-        "time.sleep(0.035 if n % 2 else 0.004)\n"
+        "time.sleep(0.2 if n % 2 else 0.005)\n"
     )
 same_cmd = f'"{sys.executable}" "{noisy_script}"'
 rc_same, data_same, _, err_same = run_json([
