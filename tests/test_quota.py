@@ -161,8 +161,9 @@ for name, plan, want in [("fine", [0.9, 6 * 86400, 1.0], "ok"), ("weekly under 1
     check(f"state: {name}", st["status"] == want, f"{st['status']}: {st['text']}")
 PLAN["gemini"] = [0.9, 6 * 86400, 1.0]
 
-# 2. tight: the numbers, the reset and what to do — once
-PLAN["gemini"] = [0.1, 3 * 86400, 0.6]
+# 2. tight: the numbers, the reset and what to do — once. The reset 10 min short of 3 days: the hook counts from the
+# moment before it asks, the fake server from its answer — on a busy Windows over a second later, which made it 3 days
+PLAN["gemini"] = [0.1, 3 * 86400 - 600, 0.6]
 c = Conv("tight")
 msg = c.pre()
 check("tight weekly → a <quota> hint", msg.startswith('<quota source="Antigravity Plus">') and not c.err, msg)
