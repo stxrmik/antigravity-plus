@@ -975,7 +975,10 @@ Tell the agent in your own words or use `/settings`. Everything is on by default
   macOS (Windows and Linux via offline tests). Desktop 2.35.2 compatibility includes mid-turn model switches,
   conversation deletion via the Conversation Management API (the guard asks for confirmation), and new control RPCs.
   Antigravity runs hooks with `sh -c` or `cmd /c`; the installer picks the Python command for your system
-  (`py -3 -X utf8` on Windows). The guard understands sh/bash/zsh, PowerShell and cmd.
+  (`py -3 -X utf8` on Windows). The guard understands sh/bash/zsh, PowerShell and cmd. On Windows the plugin's
+  background `agy` runs (bridge tasks, the side-panel chat) start with the CLI's auto-updater off, since its update
+  process opened a terminal window; `agy update` runs once a day without a window instead (your own
+  `AGY_CLI_DISABLE_AUTO_UPDATE` is kept).
 - **Claude Code:** `CLAUDE.md` with `@imports`, `.claude/rules`, `~/.claude/CLAUDE.md`, `.claude/commands`,
   `.claude/skills` and `.claude/agents` are picked up; project memory is shared. The other way round, the skill
   `antigravity` lets Claude Code hand tasks to Antigravity agents (checked with Claude Code 2.1 and Antigravity 2.29–2.35.2).

@@ -960,7 +960,9 @@ Antigravity может спрашивать и сам.
   Python для вашей системы (на Windows — `py -3 -X utf8`). Guard понимает sh/bash/zsh, PowerShell и cmd. Проверено
   вживую на **Antigravity Desktop 2.35.2** (учтены смена модели посреди хода, удаление диалогов через Conversation
   Management API — guard спрашивает, — и новые управляющие RPC) и **Antigravity CLI (`agy`) 1.5.18** на macOS;
-  Windows и Linux — офлайн-тесты.
+  Windows и Linux — офлайн-тесты. На Windows фоновые запуски `agy` (задачи моста, чат в панели) идут без
+  встроенного автообновления CLI — оно открывало окно терминала; вместо него раз в сутки без окна запускается
+  `agy update` (ваше значение `AGY_CLI_DISABLE_AUTO_UPDATE` не трогается).
 - **Claude Code:** `CLAUDE.md` с `@импортами`, `.claude/rules`, `~/.claude/CLAUDE.md`, `.claude/commands`,
   `.claude/skills` и `.claude/agents` подхватываются; память проекта общая. В обратную сторону — навык `antigravity`:
   Claude Code отдаёт задачи агентам Antigravity (проверено с Claude Code 2.1 и Antigravity 2.29–2.35.2).
