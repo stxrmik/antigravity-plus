@@ -87,6 +87,7 @@ AG_POLL_INTERVAL = 30.0
 RECONNECT_GRACE = 35.0  # after the hub starts: how long a paired Chrome on this computer may take to connect (its
                         # extension retries every 30 s), during which a call waits for it instead of «no browser»
 STANDBY_POLL = 2.0      # `hub run --standby` (Desktop's sidecar): how often it looks whether the serving hub is gone
+STANDBY_RECHECK = 60.0  # … by its pid; over HTTP (/api/status, a line in hub.log each) only this often
 MAX_WS_FRAME = 32 * 1024 * 1024  # 32 MB for full-page screenshots
 PAIR_CODE_TTL = 600.0            # 10 minutes
 PAIR_RATE_LIMIT = 5              # wrong tries per IP per minute
@@ -1909,7 +1910,19 @@ def run_hub_foreground(port: Optional[int] = None, lan: Optional[bool] = None, s
     os.makedirs(BROWSER_DIR, exist_ok=True)
     version = _plugin_version()
     waiting = False
+    serving, asked = 0, 0.0  # standby: the pid of the hub that serves the port, when it last answered /api/status
     while True:
+        if waiting and _installed_version() not in ("", version):
+            _log(f"hub standby pid={os.getpid()}: the plugin was updated ({version} → {_installed_version()}); "
+                 "exiting so Antigravity starts the new code")
+            return 0
+        if waiting and serving and time.time() - asked < STANDBY_RECHECK:
+            info = read_hub_info() or {}
+            if info.get("pid") == serving and compat._alive(serving):
+                # the same hub still runs: no HTTP call — each one was a line in hub.log every 2 s, for as long as
+                # Desktop stays open next to a hub from `ensure`
+                time.sleep(STANDBY_POLL)
+                continue
         cfg = hub_settings()  # read again after a wait: `lan on|off` may have changed it meanwhile
         use_lan = cfg["lan"] if lan is None else lan
         use_port = cfg["port"] if port is None else port
@@ -1919,6 +1932,8 @@ def run_hub_foreground(port: Optional[int] = None, lan: Optional[bool] = None, s
             existing = hub_status_live(timeout=1.0)
             if existing is not None and existing.get("port") == use_port:
                 busy = f"Browser hub already running (pid {existing.get('pid')}) on port {use_port}"
+                pid = existing.get("pid")
+                serving, asked = (pid if isinstance(pid, int) and pid > 0 else 0), time.time()
         srv = None
         if not busy:
             if watch is None:  # back from a standby wait: a hang from here on is a start that hangs
@@ -1944,10 +1959,7 @@ def run_hub_foreground(port: Optional[int] = None, lan: Optional[bool] = None, s
         if not waiting:
             waiting = True
             _log(f"hub standby pid={os.getpid()}: {busy}; taking over when it's gone")
-        if _installed_version() not in ("", version):
-            _log(f"hub standby pid={os.getpid()}: the plugin was updated ({version} → {_installed_version()}); "
-                 "exiting so Antigravity starts the new code")
-            return 0
+            continue  # the update check above, then the wait
         time.sleep(STANDBY_POLL)
     hub.port = int(srv.server_address[1])
     hub.server = srv

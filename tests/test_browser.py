@@ -1559,6 +1559,11 @@ try:
               (standby.poll(), log_text()[-600:]))
         check("… and a wait isn't a start that hangs: no thread stacks in hub.log",
               "Thread 0x" not in log_text() and "Current thread" not in log_text(), log_text()[-600:])
+        asked = log_text().count('"GET /api/status')
+        time.sleep(3 * B.STANDBY_POLL + 0.5)
+        asked = log_text().count('"GET /api/status') - asked
+        check("… and while the serving hub's process runs it doesn't ask it over HTTP every poll (a line in hub.log "
+              "each)", asked == 0 and standby.poll() is None, (asked, standby.poll()))
         run_cli("hub", "stop", "--json")
         took = wait_until(lambda: (B.hub_status_live(timeout=0.5) or {}).get("pid") == standby.pid, 12.0)
         check("… and takes over the port when the serving hub stops",
