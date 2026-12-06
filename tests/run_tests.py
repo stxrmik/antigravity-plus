@@ -40,7 +40,8 @@ def path_without_agy(path: str, shadows: str) -> str:
     write there (`agy models` adds a «CLI Project» to ~/.gemini/config/projects), and CI has none: a test that needs
     the CLI brings tests/probe/fake_agy.py. A folder that holds `agy` next to other tools (~/.local/bin) gives way to
     a folder in `shadows` with links to everything else in it; where no link can be made (Windows without the
-    right to), the folder is left out: there the CLI's installer gives agy a folder of its own."""
+    right to), the folder is left out: there the CLI's installer gives agy a folder of its own (and run_one() moves
+    %LOCALAPPDATA%, where compat.agy() finds that folder off PATH, into the test's home)."""
     out, made = [], {}
     for folder in path.split(os.pathsep):
         if not folder or not any(os.path.isfile(os.path.join(folder, n)) for n in AGY_FILES):
@@ -74,6 +75,9 @@ def run_one(name: str, path: str) -> Tuple[str, bool, float, str]:
                AGP_BROWSER_NO_ENSURE="1",  # no background browser hub
                AGP_CLIENT_REFRESH="off",  # no background refresh of the client snapshot (language server)
                AGP_CLIENT_CACHE=os.path.join(home, ".gemini", "antigravity-plus", "client.json"))
+    if os.name == "nt":  # the rest of the home: the CLI's installer puts agy in %LOCALAPPDATA%\agy\bin, where
+        env["LOCALAPPDATA"] = os.path.join(home, "AppData", "Local")  # compat.agy() also looks — hidden, as on CI
+        os.makedirs(env["LOCALAPPDATA"])
     for var in ("ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDE_CODE_SESSION_ID",
                 "ANTIGRAVITY_LS_VERSION", "ANTIGRAVITY_AGENT",  # run by an Antigravity agent: tests set what they need
                 "AGP_AGY"):  # AGP_AGY: another agy for the bridge — a test that wants one sets its fake
