@@ -1182,14 +1182,20 @@ class BrowserHub:
         waits for it (at most `budget` s, and only within RECONNECT_GRACE of the start) instead of answering «no
         browser» to an agent that then gives up. True when some browser is connected."""
         deadline = time.time() + max(0.0, min(budget, self.started + RECONNECT_GRACE - time.time()))
-        while True:
+        with self.lock:
+            if self.sessions:
+                return True
+            paired_copy = dict(self.paired)
+        # the time first: past the grace the answer is at once; then whether a browser was paired here — once, and
+        # outside the lock: it may look up this computer's addresses (slow on some machines)
+        if time.time() >= deadline or not self._has_local_paired(paired_copy):
+            return False
+        while time.time() < deadline:
+            time.sleep(0.25)
             with self.lock:
                 if self.sessions:
                     return True
-                local_paired = self._has_local_paired(dict(self.paired))
-            if not local_paired or time.time() >= deadline:
-                return False
-            time.sleep(0.25)
+        return False
 
     def resolve_browser(self, selector: Optional[str]) -> Tuple[Optional[BrowserSession], Optional[str], Optional[str]]:
         """Select a connected browser per spec. Returns (session, error_code, error_message)."""

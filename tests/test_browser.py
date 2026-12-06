@@ -1602,15 +1602,19 @@ try:
     came = gh.wait_for_local_browser(5.0)
     waited_for = time.time() - t0
     gh.sessions = {}
+    gh.started = time.time() - 100
     t0 = time.time()
-    later = gh.wait_for_local_browser(5.0) if not setattr(gh, "started", time.time() - 100) else None
+    later = gh.wait_for_local_browser(5.0)
+    took_later = time.time() - t0
     gh.started = time.time()
     gh.paired = {"b2": {"id": "b2", "name": "Laptop", "last_ip": "192.168.1.23"}}
+    t0 = time.time()
     lan_only = gh.wait_for_local_browser(5.0)
-    quick = time.time() - t0
-    check("a hub that just started waits for the paired local Chrome; later, or with only a LAN browser, it doesn't",
-          came and 0.3 <= waited_for < 3.0 and later is False and lan_only is False and quick < 1.0,
-          (came, waited_for, later, lan_only, quick))
+    took_lan = time.time() - t0  # no wait, only the lookup of this computer's addresses (≈ 0.5 s on CI's macOS)
+    check("a hub that just started waits for the paired local Chrome; later (at once), or with only a LAN browser "
+          "(no wait), it doesn't",
+          came and 0.3 <= waited_for < 3.0 and later is False and took_later < 0.1
+          and lan_only is False and took_lan < 3.0, (came, waited_for, later, took_later, lan_only, took_lan))
 
     rc, out, err = run_cli("pair")
     check("pair prints 6-digit code and local address + lan hint when LAN off",
