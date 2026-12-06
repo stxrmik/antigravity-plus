@@ -91,7 +91,7 @@ def ls_possible(payload: Optional[dict] = None) -> bool:
             return True
         if os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"):
             return True
-        return any(compat._alive(ls.pid) for ls in compat.daemon_servers())
+        return any(compat.ls_alive(ls) for ls in compat.daemon_servers())
     except Exception:
         return True
 

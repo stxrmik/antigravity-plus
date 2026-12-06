@@ -352,6 +352,7 @@ class LanguageServer(NamedTuple):
     source: str        # how it was found: "env", "daemon" or "process"
     pid: int = 0       # its process id, 0 when unknown
     version: str = ""  # Antigravity's version ("2.34.0"), "" when unknown
+    written: float = 0.0  # "daemon": when it wrote its hub_<port>.json (Unix time); 0 otherwise
 
 
 def daemon_dir() -> str:
@@ -448,11 +449,43 @@ def ls_healthy(addr: str, timeout: float = 1.5) -> bool:
         return False
 
 
+def _win_created(pid: int) -> Optional[float]:
+    """Windows: when process `pid` started (Unix time); None when no such process runs; 0.0 when it runs but can't be
+    asked (another account's, a protected one). Asks the process itself (OpenProcess + GetExitCodeProcess +
+    GetProcessTimes): os.kill(pid, 0) would terminate it."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return 0.0 if ctypes.get_last_error() == 5 else None  # ERROR_ACCESS_DENIED: it runs; anything else: it doesn't
+    try:
+        code = wintypes.DWORD()
+        if k32.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != 259:  # STILL_ACTIVE
+            return None  # it has ended; someone still holds a handle to it
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not k32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+            return 0.0
+        ticks = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime  # 100 ns since 1601-01-01
+        return ticks / 1e7 - 11644473600.0
+    finally:
+        k32.CloseHandle(handle)
+
+
 def _alive(pid: int) -> bool:
-    """False only when a POSIX process `pid` surely doesn't exist. Never probed on Windows, where os.kill(pid, 0)
-    would terminate the process."""
-    if WINDOWS or pid <= 0:
+    """False only when process `pid` surely doesn't exist (POSIX: os.kill(pid, 0); Windows: _win_created())."""
+    if pid <= 0:
         return True
+    if WINDOWS:
+        try:
+            return _win_created(pid) is not None
+        except Exception:  # no ctypes, an odd Windows: as before, don't rule it out
+            return True
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -462,9 +495,31 @@ def _alive(pid: int) -> bool:
     return True
 
 
+PID_REUSE_SLACK = 5.0  # seconds a daemon file may seem older than its process (clocks, file-time rounding)
+
+
+def ls_alive(ls: LanguageServer) -> bool:
+    """Whether the process that wrote this daemon_servers() entry may still run. Antigravity never removes its
+    hub_<port>.json files on Windows, and Windows soon gives their pids to other processes (a service, an indexer):
+    there a pid counts only if its process started before the file was written and belongs to this account (the
+    server runs as the user; a process that can't be asked is someone else's). Each entry that passes costs a /healthz
+    probe, and connecting to a closed localhost port takes up to the probe's timeout on Windows — a few dozen old files
+    made the browser hub's start miss its 10 s."""
+    if not WINDOWS or ls.pid <= 0:
+        return _alive(ls.pid)
+    try:
+        created = _win_created(ls.pid)
+    except Exception:
+        return True
+    if not created:  # None: gone; 0.0: another account's (or protected) process
+        return False
+    return not ls.written or created <= ls.written + PID_REUSE_SLACK
+
+
 def daemon_servers() -> List[LanguageServer]:
-    """The language servers described in daemon_dir(), newest file first, not checked yet. Antigravity's language
-    server writes hub_<httpPort>.json (mode 0600) when it starts: {pid, httpsPort, httpPort, lsVersion, csrfToken}."""
+    """The language servers described in daemon_dir(), newest file first, not checked yet (ls_alive(), then
+    ls_healthy()). Antigravity's language server writes hub_<httpPort>.json (mode 0600) when it starts: {pid,
+    httpsPort, httpPort, lsVersion, csrfToken}; the files of servers that have ended stay."""
     folder = daemon_dir()
     try:
         names = [n for n in os.listdir(folder) if n.startswith("hub_") and n.endswith(".json")]
@@ -485,7 +540,7 @@ def daemon_servers() -> List[LanguageServer]:
         if not isinstance(token, str) or not token or not isinstance(port, int) or not 0 < port < 65536:
             continue
         found.append((when, LanguageServer(f"127.0.0.1:{port}", token, "daemon", pid if isinstance(pid, int) else 0,
-                                           str(data.get("lsVersion") or ""))))
+                                           str(data.get("lsVersion") or ""), when)))
     return [ls for _, ls in sorted(found, key=lambda x: x[0], reverse=True)]
 
 
@@ -510,7 +565,7 @@ def language_server(probe: float = 1.5, conversation: bool = False, payload=None
     if conversation and runtime(payload) == "cli":
         return None
     for ls in daemon_servers():
-        if _alive(ls.pid) and ls_healthy(ls.addr, probe):
+        if ls_alive(ls) and ls_healthy(ls.addr, probe):
             return ls
     if os.path.isdir(daemon_dir()):
         # Antigravity 2.34+ made that folder and puts no token on any command line, so a process scan can't find a

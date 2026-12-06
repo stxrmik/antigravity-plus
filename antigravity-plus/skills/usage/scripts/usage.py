@@ -401,7 +401,7 @@ def _discover_ls() -> Tuple[str, str]:
         if compat:
             try:
                 for ls in compat.daemon_servers():
-                    if compat._alive(ls.pid) and compat.ls_healthy(ls.addr, 0.4):
+                    if compat.ls_alive(ls) and compat.ls_healthy(ls.addr, 0.4):
                         found = (ls.addr, ls.token)
                         break
             except Exception:

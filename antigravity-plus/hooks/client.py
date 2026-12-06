@@ -104,7 +104,7 @@ def running_version() -> str:
     """The version of the running client's language server, from its daemon (hub_*.json) file only; "" if none."""
     try:
         for ls in compat.daemon_servers():
-            if ls.version and compat._alive(ls.pid):
+            if ls.version and compat.ls_alive(ls):
                 return ls.version
     except Exception:
         pass

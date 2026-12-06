@@ -69,17 +69,17 @@ def hub(port, token, pid, version="2.34.0", when=None, name=None):
     return path
 
 import time
-now = time.time()
-hub(PORT, TOKEN, os.getpid(), when=now - 60)
+now = time.time()  # after this process started: on Windows a file older than its pid's process is another's
+hub(PORT, TOKEN, os.getpid(), when=now)
 found = compat.language_server(probe=0.5)
 check("Antigravity 2.34: found by daemon/hub_<port>.json",
       found is not None and (found.addr, found.token, found.source, found.pid, found.version)
       == (ADDR, TOKEN, "daemon", os.getpid(), "2.34.0"), found)
 
-hub(CLOSED, "tok-stale", os.getpid(), when=now - 10)  # newer, but nothing answers on its port any more
+hub(CLOSED, "tok-stale", os.getpid(), when=now + 10)  # newer, but nothing answers on its port any more
 with open(os.path.join(DAEMON, "hub_1.json"), "w") as f:
     f.write("{not json")
-os.utime(os.path.join(DAEMON, "hub_1.json"), (now, now))
+os.utime(os.path.join(DAEMON, "hub_1.json"), (now + 20, now + 20))
 with open(os.path.join(DAEMON, "other.json"), "w") as f:
     json.dump({"pid": os.getpid(), "httpPort": PORT, "csrfToken": "tok-other"}, f)
 found = compat.language_server(probe=0.5)
@@ -88,13 +88,23 @@ check("a newer file whose port doesn't answer, a broken file and other names are
 check("daemon_servers(): newest first, broken and foreign files left out",
       [s.token for s in compat.daemon_servers()] == ["tok-stale", TOKEN], compat.daemon_servers())
 
-if not compat.WINDOWS:  # on Windows the pid isn't probed (os.kill(pid, 0) would end the process)
-    gone = subprocess.Popen([sys.executable, "-c", "pass"]); gone.wait()
-    hub(PORT, "tok-dead-pid", gone.pid, when=now + 5, name="hub_2.json")  # newest, healthy port, its process gone
-    found = compat.language_server(probe=0.5)
-    check("a file of a process that is gone is skipped even when its port answers",
-          found is not None and found.token == TOKEN, found)
-    os.remove(os.path.join(DAEMON, "hub_2.json"))
+gone = subprocess.Popen([sys.executable, "-c", "pass"]); gone.wait()
+hub(PORT, "tok-dead-pid", gone.pid, when=now + 30, name="hub_2.json")  # newest, healthy port, its process gone
+found = compat.language_server(probe=0.5)
+check("a file of a process that is gone is skipped even when its port answers (Windows too: no os.kill there)",
+      found is not None and found.token == TOKEN, found)
+os.remove(os.path.join(DAEMON, "hub_2.json"))
+
+# Windows hands the pids of old files to new processes (a service, an indexer): a process that started after the
+# file was written isn't the server that wrote it
+later = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+time.sleep(0.5)
+if compat.WINDOWS:
+    reused = compat.LanguageServer(ADDR, "tok-reused", "daemon", later.pid, "2.34.0", time.time() - 3600)
+    check("ls_alive(): a pid whose process started after its file was written is another process (Windows)",
+          compat.ls_alive(reused) is False)
+check("ls_alive(): the running process that wrote its file just now",
+      compat.ls_alive(compat.LanguageServer(ADDR, "t", "daemon", later.pid, "2.34.0", time.time())) is True)
 
 os.environ.update(ANTIGRAVITY_LS_ADDRESS="localhost:1234", ANTIGRAVITY_CSRF_TOKEN="tok-env", ANTIGRAVITY_LS_VERSION="2.34.0")
 found = compat.language_server(probe=0.5)
@@ -116,6 +126,20 @@ groups = quota.groups_now(fresh=True)
 check("…and the hook reads the limits with that token", bool(groups) and groups[0].get("name") == "Gemini Models", groups)
 check("mcp/server.py language_server()", mcp.language_server() == (ADDR, TOKEN), mcp.language_server())
 check("schedule_task._discover_ls()", schedule_task._discover_ls() == (ADDR, TOKEN), schedule_task._discover_ls())
+
+# Desktop closed after weeks of use: dozens of files of servers that have ended, some of their pids now other
+# processes'. On Windows each one probed cost up to `probe` seconds (a refused localhost connect is retried there):
+# 25 such files held the browser hub's start for 25 s, past `ensure`'s 10 s
+for n in os.listdir(DAEMON):
+    os.remove(os.path.join(DAEMON, n))
+for i in range(30):
+    hub(CLOSED, f"tok-old-{i}", gone.pid if i % 2 else later.pid, when=now - 3600 - i, name=f"hub_{40000 + i}.json")
+t0 = time.time()
+found = compat.language_server(probe=0.5)
+took = time.time() - t0
+check("30 old files whose processes ended or whose pids went to newer processes: None, without a probe each",
+      found is None and took < 3.0, (found, round(took, 1)))
+later.kill(); later.wait()
 
 # Antigravity 2.34+ closed (its daemon folder stays, no live server in it): no process scan — the token is on no
 # command line there, and on Windows each scan was a PowerShell run (the browser hub asked every 30 s)

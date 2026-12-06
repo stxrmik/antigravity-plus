@@ -261,7 +261,7 @@ def endpoint() -> Optional[Endpoint]:
         return addr, token
     try:
         for ls in compat.daemon_servers()[:PROBES]:  # newest first
-            if compat._alive(ls.pid) and compat.ls_healthy(ls.addr, PROBE):
+            if compat.ls_alive(ls) and compat.ls_healthy(ls.addr, PROBE):
                 return ls.addr, ls.token
     except Exception:
         pass

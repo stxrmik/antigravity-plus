@@ -373,18 +373,20 @@ check("track_steps(): a conversation begun under an older version is marked as c
       st_old["calls"].get("n_partial") is True and st_old["calls"].get("n_calls") == 1, st_old)
 
 
-# at most PROBES daemon files are probed (on Windows a stale file's process can't be told dead)
+# at most PROBES daemon files are probed (files whose process runs — this one, which started before they were
+# written: on Windows an older file's pid would be taken for another process's — and whose port may not answer)
 saved_env = {k_: os.environ.pop(k_, None) for k_ in ("ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN")}
 import socket  # noqa: E402
 dead_ports = []
 for _ in range(cw.PROBES):
     sk = socket.socket(); sk.bind(("127.0.0.1", 0)); dead_ports.append(sk.getsockname()[1]); sk.close()
 hubs = []
+base = time.time()
 for i, port in enumerate([server.server_address[1]] + dead_ports):  # the live one is the oldest
     path = os.path.join(compat.daemon_dir(), f"hub_{port}.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump({"pid": os.getpid(), "httpPort": port, "httpsPort": 1, "lsVersion": "2.35.1", "csrfToken": TOKEN}, f)
-    os.utime(path, (time.time() - 100 + i, time.time() - 100 + i))
+    os.utime(path, (base + i, base + i))
     hubs.append(path)
 t0 = time.time()
 check(f"endpoint() probes only the {cw.PROBES} newest daemon files", cw.endpoint() is None and time.time() - t0 < cw.PROBES * cw.PROBE + 1)
