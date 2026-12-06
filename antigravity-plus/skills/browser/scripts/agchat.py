@@ -436,6 +436,12 @@ def _agy_cli_mod(delegate_mod: Any) -> Any:
     return getattr(delegate_mod, "agy_cli", None) if delegate_mod is not None else None
 
 
+def _agy_env() -> Optional[Dict[str, str]]:
+    """The environment for agy: compat.agy_env() — on Windows without the CLI's auto-updater, whose update process
+    opens a console window — or the inherited one with an older compat."""
+    return compat.agy_env() if hasattr(compat, "agy_env") else None
+
+
 def _resolve_tier_rule(rule: Any, delegate_mod: Any) -> str:
     if isinstance(rule, str):
         return rule
@@ -597,6 +603,7 @@ def _cli_models_with_default(agy_path: str, delegate_mod: Any) -> Tuple[List[Dic
             "errors": "replace",
             "stdin": subprocess.DEVNULL,
             "timeout": 15.0,
+            "env": _agy_env(),
         }
         if WINDOWS:
             kw["creationflags"] = 0x08000000
@@ -1412,6 +1419,7 @@ class ChatManager:
             "errors": "replace",
             "stdin": subprocess.DEVNULL,
             "timeout": 30.0,
+            "env": _agy_env(),
         }
         if WINDOWS:
             kw["creationflags"] = 0x08000000
@@ -2065,9 +2073,15 @@ class ChatManager:
             "encoding": "utf-8",
             "errors": "replace",
             "bufsize": 1,
+            "env": _agy_env(),
         }
         if WINDOWS:
             kw["creationflags"] = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+            try:  # the CLI's own updater is off in _agy_env(): keep it current, without a window
+                if hasattr(compat, "agy_update_daily"):
+                    compat.agy_update_daily(list(base_cmd))
+            except Exception:
+                pass
         else:
             kw["start_new_session"] = True
 

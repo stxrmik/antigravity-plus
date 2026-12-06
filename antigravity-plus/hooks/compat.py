@@ -706,6 +706,59 @@ def agy_version() -> str:
     return _AGY_VERSION
 
 
+AGY_NO_AUTO_UPDATE = "AGY_CLI_DISABLE_AUTO_UPDATE"  # the CLI reads "true"
+AGY_UPDATE_EVERY = 86400.0  # agy_update_daily(): at most this often (s)
+
+
+def agy_env(env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """The environment for an agy the plugin starts where nobody watches (a bridge task's turn, `agy models`, the side
+    panel's chat). On Windows the CLI's auto-updater — at an agy start, at most every 15 min — runs its update process
+    with a console of its own, however agy itself was started (CREATE_NO_WINDOW, a hidden console, DETACHED alike): a
+    Windows Terminal window pops up in front of the user in the middle of background work. There it is turned off
+    (AGY_CLI_DISABLE_AUTO_UPDATE=true; a value the user set stays) and agy_update_daily() runs `agy update` instead."""
+    out = dict(os.environ if env is None else env)
+    if WINDOWS:
+        out.setdefault(AGY_NO_AUTO_UPDATE, "true")
+    return out
+
+
+def agy_update_daily(cmd: Optional[List[str]] = None) -> bool:
+    """Windows: start `<cmd> update` (`cmd`: how to run agy, default [agy()]) with no window and no wait when the last
+    one is AGY_UPDATE_EVERY old — in place of the auto-updater agy_env() turns off. Not when the user turned the CLI's
+    auto-update off. True when started."""
+    if not WINDOWS or os.environ.get(AGY_NO_AUTO_UPDATE):
+        return False
+    cmd = list(cmd) if cmd else ([agy()] if agy() else [])
+    if not cmd:
+        return False
+    stamp = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-plus", "state", "agy-update.json")
+    try:
+        if time.time() - os.path.getmtime(stamp) < AGY_UPDATE_EVERY:
+            return False
+    except OSError:
+        pass  # never yet
+    try:
+        os.makedirs(os.path.dirname(stamp), exist_ok=True)
+        with open(stamp, "w", encoding="utf-8") as f:  # first: two turns starting together run one update
+            json.dump({"at": time.time(), "cmd": cmd}, f)
+        return _spawn_hidden(cmd + ["update"])
+    except (OSError, ValueError):
+        return False
+
+
+def _spawn_hidden(cmd: List[str]) -> bool:
+    """Start `cmd` with no window and don't wait; out of the caller's job where the job allows it, so it may outlive
+    the caller."""
+    kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    for extra in (0x01000000, 0):  # CREATE_BREAKAWAY_FROM_JOB, then without it
+        try:
+            subprocess.Popen(cmd, **kw, **no_window(0x00000200 | extra))  # CREATE_NEW_PROCESS_GROUP
+            return True
+        except OSError:
+            continue
+    return False
+
+
 AGY_HEADLESS_FLAGS = ("p", "print", "prompt", "input-format")  # not -i/--prompt-interactive: a person types there
 AGY_HEADLESS_COMMANDS = ("acp",)  # `agy acp`: prompts come from an editor's client program (Agent Client Protocol)
 

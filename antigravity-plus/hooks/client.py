@@ -461,8 +461,9 @@ def _ask_agy(timeout: float = AGY_TIMEOUT) -> dict:
     if not exe:
         return {}
     try:
+        env = compat.agy_env() if hasattr(compat, "agy_env") else None  # Windows: no auto-updater window
         r = subprocess.run([exe, "models"], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=min(timeout, AGY_TIMEOUT), stdin=subprocess.DEVNULL, **compat.no_window())
+                           timeout=min(timeout, AGY_TIMEOUT), stdin=subprocess.DEVNULL, env=env, **compat.no_window())
     except (OSError, subprocess.SubprocessError, ValueError):
         return {}
     if r.returncode != 0:

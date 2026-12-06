@@ -49,10 +49,11 @@ CLI_LOCAL_BIN = os.path.join("~", ".local", "bin", CLI_BIN)
 
 # ─────────────────────────────── helpers ───────────────────────────────
 
-def run(cmd: List[str], timeout: float = 5.0, stdin: Optional[str] = None, cwd: Optional[str] = None) -> Tuple[int, str]:
+def run(cmd: List[str], timeout: float = 5.0, stdin: Optional[str] = None, cwd: Optional[str] = None,
+        env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                           input=stdin, cwd=cwd, **compat.no_window())
+                           input=stdin, cwd=cwd, env=env, **compat.no_window())
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     except (OSError, subprocess.TimeoutExpired) as e:
         return 127, str(e)
@@ -795,7 +796,8 @@ def _agy_version(exe: str) -> str:
 
 def cli_plugin_line(exe: str) -> str:
     """What `agy plugin list` says of this plugin (state and components); "" when it can't tell."""
-    code, out = run([exe, "plugin", "list"], timeout=10.0)
+    code, out = run([exe, "plugin", "list"], timeout=10.0,  # Windows: no auto-updater window
+                    env=compat.agy_env() if hasattr(compat, "agy_env") else None)
     lines = out.splitlines() if code == 0 else []
     for i, line in enumerate(lines):
         m = re.match(r"^\s*-\s*" + re.escape(NAME) + r"\s*\(([^)]*)\)", line)

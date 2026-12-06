@@ -3,7 +3,8 @@
 
 Supports `--version`, `models`, and headless `-p PROMPT` / `--input-format stream-json` with
 `--model`, `--output-format stream-json`, `--mode`, `--print-timeout Ns`, `--conversation CID`.
-Appends one JSON line `{argv, cwd, prompt}` per headless call to `FAKE_AGY_LOG`, persists per-cid
+Appends one JSON line `{argv, cwd, prompt, no_auto_update}` per headless call to `FAKE_AGY_LOG` (`update`: to
+`FAKE_AGY_LOG`.update), persists per-cid
 step/turn counters in `FAKE_AGY_STATE`, and chooses its scenario from a marker word in the prompt.
 SCENARIO_BG_QUESTION writes the ask's result into the conversation's mailbox under ~/.gemini/antigravity-cli/brain/
 and holds its later events back for SCENARIO_HOLD seconds, as the real agy did with a hung background command.
@@ -81,7 +82,9 @@ def log_call(argv: List[str], cwd: str, prompt: str) -> None:
         return
     os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
     with open(log_path, "a", encoding="utf-8") as f:
-        f.write(json.dumps({"argv": argv, "cwd": cwd, "prompt": prompt}, ensure_ascii=False) + "\n")
+        f.write(json.dumps({"argv": argv, "cwd": cwd, "prompt": prompt,
+                            "no_auto_update": os.environ.get("AGY_CLI_DISABLE_AUTO_UPDATE", "")},
+                           ensure_ascii=False) + "\n")
         f.flush()
 
 
@@ -152,6 +155,13 @@ def main() -> int:
     if argv[:1] == ["models"]:
         for mid, label in MODELS:
             sys.stdout.write(f"{mid}\t{label}\n")
+        return 0
+    if argv[:1] == ["update"]:  # compat.agy_update_daily() (Windows): not waited for, so it goes to <log>.update
+        log_path = os.environ.get("FAKE_AGY_LOG", "").strip()
+        if log_path:
+            with open(log_path + ".update", "a", encoding="utf-8") as f:
+                f.write(json.dumps({"argv": argv}) + "\n")
+        sys.stdout.write("You are already on the latest version.\n")
         return 0
 
     opts = parse_args(argv)

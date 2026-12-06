@@ -123,13 +123,21 @@ def is_cli(task: Optional[dict]) -> bool:
     return bool(task) and task.get("via") == "cli"
 
 
+def agy_env() -> Optional[Dict[str, str]]:
+    """The environment for agy: compat.agy_env() (on Windows without the CLI's auto-updater, whose update process opens
+    a console window), or the inherited one with an older compat."""
+    fn = getattr(d.compat, "agy_env", None)
+    return fn() if callable(fn) else None
+
+
 def run_text(args: List[str], timeout: float = 30) -> Tuple[int, str, str]:
     path = exe()
     if not path:
         raise d.Failure(NOT_INSTALLED)
     try:
         r = subprocess.run(command(path) + list(args), capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=timeout, stdin=subprocess.DEVNULL, **d.compat.no_window())
+                           errors="replace", timeout=timeout, stdin=subprocess.DEVNULL, env=agy_env(),
+                           **d.compat.no_window())
     except subprocess.TimeoutExpired:
         raise d.Failure(f"`agy {' '.join(args)}` didn't answer within {int(timeout)} s.")
     except OSError as e:
@@ -478,10 +486,16 @@ def run_turn(task_id: str, n: int) -> int:
     reason, code = "", None
     try:
         with open(turn_path(task, n, "ndjson"), "wb") as out, open(turn_path(task, n, "err"), "wb") as err:
-            kw = dict(cwd=spec.get("cwd") or None, stdout=out, stderr=err,
+            kw = dict(cwd=spec.get("cwd") or None, stdout=out, stderr=err, env=agy_env(),
                       stdin=subprocess.PIPE if spec.get("stdin") is not None else subprocess.DEVNULL)
             if d.compat.WINDOWS:
                 kw.update(d.compat.no_window(0x00000200))  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+                daily = getattr(d.compat, "agy_update_daily", None)
+                try:  # the CLI's own updater is off in agy_env(): keep it current, without a window
+                    if callable(daily) and exe():
+                        daily(command(exe()))
+                except Exception:
+                    pass
             else:
                 kw["start_new_session"] = True  # its own process group: kill_tree() takes all of it
             try:

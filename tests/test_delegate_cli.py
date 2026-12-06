@@ -127,6 +127,24 @@ check("tricky brief exits 0", rc == 0, out)
 check("brief with quotes, newline and Cyrillic arrives unchanged",
       bool(after_calls) and tricky_brief in after_calls[-1]["prompt"], after_calls)
 
+# Windows: the CLI's auto-updater opens a console window (its update process gets a console of its own, however agy
+# was started) — a turn's agy runs with it off, and `agy update` runs once a day without a window instead
+user_set = os.environ.get("AGY_CLI_DISABLE_AUTO_UPDATE", "")
+want = user_set or ("true" if os.name == "nt" else "")
+calls = read_log()
+check("a turn's agy runs with AGY_CLI_DISABLE_AUTO_UPDATE=true on Windows (a value the user set stays), as is elsewhere",
+      bool(calls) and all(c.get("no_auto_update") == want for c in calls), [c.get("no_auto_update") for c in calls])
+if os.name == "nt" and not user_set:
+    upd_log = LOG_FILE + ".update"
+    end = time.time() + 15
+    while time.time() < end and not os.path.isfile(upd_log):
+        time.sleep(0.2)
+    time.sleep(0.5)
+    with open(upd_log, encoding="utf-8") if os.path.isfile(upd_log) else open(os.devnull) as fh:
+        updates = [json.loads(ln) for ln in fh if ln.strip()]
+    check("… and `agy update` ran once for two turns (once a day), started by the turn runner",
+          len(updates) == 1 and updates[0].get("argv") == ["update"], updates)
+
 ws2s = make_git_repo("repo2s")
 before_n = len(read_log())
 rc, out, _, _ = run_del(["run", "--via", "cli", "--model", "fast", "--cwd", ws2s, tricky_brief],

@@ -119,6 +119,38 @@ if not compat.WINDOWS:
     check("agy_version() is cached", compat.agy_version() == "1.5.16" and time.time() - t0 < 3)
 os.environ["PATH"] = saved_path
 
+# agy_env() / agy_update_daily(): on Windows the CLI's auto-updater opens a console window, so the plugin's background
+# agy runs without it and `agy update` runs once a day without a window instead
+orig_win, orig_spawn = compat.WINDOWS, compat._spawn_hidden
+user_set = os.environ.pop("AGY_CLI_DISABLE_AUTO_UPDATE", None)
+spawned = []
+try:
+    compat._spawn_hidden = lambda cmd: spawned.append(cmd) or True
+    compat.WINDOWS = False
+    check("agy_env() elsewhere: the environment as it is", "AGY_CLI_DISABLE_AUTO_UPDATE" not in compat.agy_env({"A": "1"})
+          and compat.agy_env({"A": "1"}) == {"A": "1"})
+    check("agy_update_daily() elsewhere: nothing", compat.agy_update_daily(["agy"]) is False and spawned == [])
+    compat.WINDOWS = True
+    check("agy_env() on Windows: AGY_CLI_DISABLE_AUTO_UPDATE=true",
+          compat.agy_env({"A": "1"}) == {"A": "1", "AGY_CLI_DISABLE_AUTO_UPDATE": "true"})
+    check("… a value the user set stays", compat.agy_env({"AGY_CLI_DISABLE_AUTO_UPDATE": "false"})
+          == {"AGY_CLI_DISABLE_AUTO_UPDATE": "false"})
+    stamp = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-plus", "state", "agy-update.json")
+    check("agy_update_daily() on Windows: `agy update` the first time",
+          compat.agy_update_daily(["agy"]) is True and spawned == [["agy", "update"]] and os.path.isfile(stamp), spawned)
+    check("… not again the same day", compat.agy_update_daily(["agy"]) is False and len(spawned) == 1, spawned)
+    os.utime(stamp, (time.time() - 86400 - 60, time.time() - 86400 - 60))
+    check("… again a day later", compat.agy_update_daily(["agy"]) is True and len(spawned) == 2, spawned)
+    os.utime(stamp, (time.time() - 86400 - 60, time.time() - 86400 - 60))
+    os.environ["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+    check("… never when the user turned the CLI's auto-update off", compat.agy_update_daily(["agy"]) is False
+          and len(spawned) == 2, spawned)
+finally:
+    compat.WINDOWS, compat._spawn_hidden = orig_win, orig_spawn
+    os.environ.pop("AGY_CLI_DISABLE_AUTO_UPDATE", None)
+    if user_set is not None:
+        os.environ["AGY_CLI_DISABLE_AUTO_UPDATE"] = user_set
+
 # no_window(): hides console window on Windows (0x08000000) and preserves existing creationflags
 orig_win = compat.WINDOWS
 try:
