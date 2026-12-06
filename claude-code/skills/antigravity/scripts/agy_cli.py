@@ -97,7 +97,7 @@ SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".gradle", 
 
 
 def exe() -> str:
-    """The agy to run: AGP_AGY, compat.agy() (PATH, ~/.local/bin), shutil.which. "" when not installed."""
+    """The agy to run: AGP_AGY, compat.agy() (PATH, its installer's folder), shutil.which. "" when not installed."""
     over = os.environ.get(AGY_ENV, "").strip()
     if over:
         return over
@@ -137,7 +137,9 @@ def run_text(args: List[str], timeout: float = 30) -> Tuple[int, str, str]:
     return r.returncode, r.stdout or "", r.stderr or ""
 
 
-NOT_INSTALLED = ("the Antigravity CLI (agy) isn't installed here (not on PATH, not in ~/.local/bin). Install it "
+WHERE_LOOKED = ("not on PATH, not in %LOCALAPPDATA%\\agy\\bin or ~/.local/bin" if os.name == "nt"
+               else "not on PATH, not in ~/.local/bin")
+NOT_INSTALLED = (f"the Antigravity CLI (agy) isn't installed here ({WHERE_LOOKED}). Install it "
                  "(https://antigravity.google/docs/cli), or use Antigravity Desktop (--via desktop).")
 
 
@@ -422,7 +424,7 @@ def begin_turn(task: dict, prompt: str, first: bool = False, kind: str = "") -> 
     detached runner that records how the process ended. Only when the previous turn's process has ended."""
     path = exe()
     if not path:
-        raise d.Failure("the Antigravity CLI (agy) isn't installed any more (not on PATH, not in ~/.local/bin) — "
+        raise d.Failure(f"the Antigravity CLI (agy) isn't installed any more ({WHERE_LOOKED}) — "
                         "the task can't go on. Reinstall agy, or start a new task (--via desktop).")
     turns = task.get("turns") or []
     if turns and alive(task, len(turns) - 1):

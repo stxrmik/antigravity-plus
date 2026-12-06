@@ -32,7 +32,8 @@ Prefer the MCP tools `browser_list`, `browser_page`, and `browser_act` when avai
      `chrome://extensions`. Click **Connect this browser** (`/agp-connect`) on the LAN page to open the extension
      settings with the hub address pre-filled, then enter the 6-digit pairing code.
 2. **Autostart:**
-   - On **Antigravity Desktop**, the bundled `sidecars/browser` sidecar keeps the hub running (`browser.py hub run`).
+   - On **Antigravity Desktop**, the bundled `sidecars/browser` sidecar keeps the hub running (`browser.py hub run
+     --standby`: while another hub serves the port it waits and takes over when that one is gone).
    - On **Antigravity CLI**, `SessionStart` starts the hub in the background (`browser.py ensure`) whenever the
      `browser` module is installed.
 3. **LAN mode (user-only):**

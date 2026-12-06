@@ -117,9 +117,17 @@ check("…and the hook reads the limits with that token", bool(groups) and group
 check("mcp/server.py language_server()", mcp.language_server() == (ADDR, TOKEN), mcp.language_server())
 check("schedule_task._discover_ls()", schedule_task._discover_ls() == (ADDR, TOKEN), schedule_task._discover_ls())
 
-# Antigravity ≤ 2.33: no daemon file — the --csrf_token on the command line, the port that answers /healthz
+# Antigravity 2.34+ closed (its daemon folder stays, no live server in it): no process scan — the token is on no
+# command line there, and on Windows each scan was a PowerShell run (the browser hub asked every 30 s)
 for n in os.listdir(DAEMON):
     os.remove(os.path.join(DAEMON, n))
+scanned = []
+compat.processes = lambda name: scanned.append(name) or []
+check("Antigravity 2.34+ closed (an empty daemon folder): None, without scanning processes",
+      compat.language_server(probe=0.5) is None and scanned == [], scanned)
+
+# Antigravity ≤ 2.33 (no daemon folder ever): the --csrf_token on the command line, the port that answers /healthz
+os.rmdir(DAEMON)
 compat.processes = lambda name: ([(4242, '"/Apps/Antigravity/language_server" --csrf_token "tok-argv" --enable_sidecars')]
                                  if name == "language_server" else [])
 compat.listening_ports = lambda pid: [CLOSED, PORT] if pid == 4242 else []

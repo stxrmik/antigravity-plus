@@ -1531,6 +1531,87 @@ try:
     finally:
         blocker.close()
 
+    # `hub run --standby` (Antigravity Desktop's sidecar, restart policy «always»): another hub serves the port →
+    # it waits instead of exiting (exiting made Antigravity start it again and again) and takes over when that hub
+    # is gone; a plugin update meanwhile → it exits, so Antigravity starts the new code
+    def log_text() -> str:
+        try:
+            with open(B.HUB_LOG, encoding="utf-8", errors="replace") as fh:
+                return fh.read()
+        except OSError:
+            return ""
+
+    def wait_until(cond, secs: float) -> bool:
+        end = time.time() + secs
+        while time.time() < end:
+            if cond():
+                return True
+            time.sleep(0.2)
+        return bool(cond())
+
+    standby = subprocess.Popen([sys.executable, SCRIPT, "hub", "run", "--port", str(busy_port), "--standby"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        waited = wait_until(lambda: f"hub standby pid={standby.pid}" in log_text(), 10.0)
+        time.sleep(1.0)
+        check("hub run --standby on a served port waits (doesn't exit) and says so in hub.log",
+              waited and standby.poll() is None and B.hub_status_live().get("pid") == detached_pid,
+              (standby.poll(), log_text()[-600:]))
+        check("… and a wait isn't a start that hangs: no thread stacks in hub.log",
+              "Thread 0x" not in log_text() and "Current thread" not in log_text(), log_text()[-600:])
+        run_cli("hub", "stop", "--json")
+        took = wait_until(lambda: (B.hub_status_live(timeout=0.5) or {}).get("pid") == standby.pid, 12.0)
+        check("… and takes over the port when the serving hub stops",
+              took and standby.poll() is None, (standby.poll(), B.hub_status_live(), log_text()[-600:]))
+        run_cli("hub", "stop", "--json")
+        check("… and stops like any hub", wait_until(lambda: standby.poll() is not None, 10.0), standby.poll())
+    finally:
+        if standby.poll() is None:
+            standby.kill()
+    rc, out, err = run_cli("hub", "start", "--port", str(busy_port), "--json")
+    detached_pid = int((json.loads(out) if out.strip() else {}).get("pid") or 0)
+    plug_copy = os.path.join(SP, "plugin-copy")
+    shutil.copytree(PLUGIN, plug_copy, ignore=shutil.ignore_patterns("__pycache__"))
+    copy_script = os.path.join(plug_copy, "skills", "browser", "scripts", "browser.py")
+    standby2 = subprocess.Popen([sys.executable, copy_script, "hub", "run", "--port", str(busy_port), "--standby"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        wait_until(lambda: f"hub standby pid={standby2.pid}" in log_text(), 10.0)
+        pj = os.path.join(plug_copy, "plugin.json")
+        with open(pj, encoding="utf-8") as fh:
+            meta = json.load(fh)
+        meta["version"] = meta["version"] + ".1"
+        with open(pj, "w", encoding="utf-8") as fh:
+            json.dump(meta, fh)
+        gone = wait_until(lambda: standby2.poll() is not None, 10.0)
+        check("a standby hub exits when the plugin is updated under it (Antigravity starts the new code)",
+              gone and "the plugin was updated" in log_text()
+              and (B.hub_status_live() or {}).get("pid") == detached_pid, (standby2.poll(), log_text()[-600:]))
+    finally:
+        if standby2.poll() is None:
+            standby2.kill()
+
+    # right after the hub starts, a call waits for the paired Chrome on this computer (its extension reconnects on a
+    # 30 s alarm) instead of answering «no browser»; later, or with no such browser, it doesn't wait
+    gh = B.BrowserHub(bind="127.0.0.1", port=0, lan=False)
+    gh.paired = {"b1": {"id": "b1", "name": "Chrome", "last_ip": "127.0.0.1"}}
+    gh.sessions = {}
+    gh.started = time.time()
+    threading.Timer(0.4, lambda: gh.sessions.__setitem__("s1", object())).start()
+    t0 = time.time()
+    came = gh.wait_for_local_browser(5.0)
+    waited_for = time.time() - t0
+    gh.sessions = {}
+    t0 = time.time()
+    later = gh.wait_for_local_browser(5.0) if not setattr(gh, "started", time.time() - 100) else None
+    gh.started = time.time()
+    gh.paired = {"b2": {"id": "b2", "name": "Laptop", "last_ip": "192.168.1.23"}}
+    lan_only = gh.wait_for_local_browser(5.0)
+    quick = time.time() - t0
+    check("a hub that just started waits for the paired local Chrome; later, or with only a LAN browser, it doesn't",
+          came and 0.3 <= waited_for < 3.0 and later is False and lan_only is False and quick < 1.0,
+          (came, waited_for, later, lan_only, quick))
+
     rc, out, err = run_cli("pair")
     check("pair prints 6-digit code and local address + lan hint when LAN off",
           rc == 0 and "Pairing code:" in out and "127.0.0.1:" in out and "browser.py lan on" in out, (rc, out, err))

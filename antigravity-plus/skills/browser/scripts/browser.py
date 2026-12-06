@@ -84,6 +84,9 @@ DEFAULT_HUB_SETTINGS: Dict[str, Any] = {
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 EXTENSION_ID = "nbdklgbaadmfiaafefebnefkdnoiofbg"
 AG_POLL_INTERVAL = 30.0
+RECONNECT_GRACE = 35.0  # after the hub starts: how long a paired Chrome on this computer may take to connect (its
+                        # extension retries every 30 s), during which a call waits for it instead of «no browser»
+STANDBY_POLL = 2.0      # `hub run --standby` (Desktop's sidecar): how often it looks whether the serving hub is gone
 MAX_WS_FRAME = 32 * 1024 * 1024  # 32 MB for full-page screenshots
 PAIR_CODE_TTL = 600.0            # 10 minutes
 PAIR_RATE_LIMIT = 5              # wrong tries per IP per minute
@@ -202,6 +205,16 @@ def _plugin_version() -> str:
         pass
     _PLUGIN_VERSION_CACHE = "0.0.0"
     return _PLUGIN_VERSION_CACHE
+
+
+def _installed_version() -> str:
+    """plugin.json's version now ("" when unreadable) — _plugin_version() keeps the one this process started with."""
+    try:
+        with open(os.path.join(PLUGIN, "plugin.json"), encoding="utf-8") as f:
+            m = re.search(r'"version"\s*:\s*"([^"]+)"', f.read())
+        return m.group(1) if m else ""
+    except OSError:
+        return ""
 
 
 def _test_antigravity_override() -> Optional[Dict[str, Any]]:
@@ -1163,6 +1176,21 @@ class BrowserHub:
         lines.append('Specify one with --browser <id|name|local|remote> (e.g. --browser b1).')
         return "\n".join(lines)
 
+    def wait_for_local_browser(self, budget: float) -> bool:
+        """Right after the hub starts (Antigravity's sidecar, `ensure` at a CLI session's start, an update), a Chrome
+        paired on this computer connects within ~30 s: its extension retries on an alarm. A call that comes first
+        waits for it (at most `budget` s, and only within RECONNECT_GRACE of the start) instead of answering «no
+        browser» to an agent that then gives up. True when some browser is connected."""
+        deadline = time.time() + max(0.0, min(budget, self.started + RECONNECT_GRACE - time.time()))
+        while True:
+            with self.lock:
+                if self.sessions:
+                    return True
+                local_paired = self._has_local_paired(dict(self.paired))
+            if not local_paired or time.time() >= deadline:
+                return False
+            time.sleep(0.25)
+
     def resolve_browser(self, selector: Optional[str]) -> Tuple[Optional[BrowserSession], Optional[str], Optional[str]]:
         """Select a connected browser per spec. Returns (session, error_code, error_message)."""
         with self.lock:
@@ -1229,6 +1257,8 @@ class BrowserHub:
             return {"ok": False, "code": "failed", "error": "Missing op"}
         owner, parent = clean_owner(body.get("owner")), clean_owner(body.get("parent"))
 
+        if str(selector or "").strip().lower() != "remote":
+            self.wait_for_local_browser(timeout - 5.0)
         sess, err_code, err_msg = self.resolve_browser(selector if isinstance(selector, str) else None)
         if sess is None:
             return {"ok": False, "code": err_code or "no_browser", "error": err_msg or "No browser"}
@@ -1689,6 +1719,7 @@ class HubRequestHandler(http.server.BaseHTTPRequestHandler):
         if path == "/api/browsers":
             if not self._check_api_auth():
                 return
+            self.hub.wait_for_local_browser(25.0)  # just started: the paired Chrome may be a few seconds away
             self._send_json(200, {"browsers": self.hub.list_browsers()})
             return
         if path == "/api/antigravity":
@@ -1861,33 +1892,57 @@ def _start_done(fh: Any) -> None:
         pass
 
 
-def run_hub_foreground(port: Optional[int] = None, lan: Optional[bool] = None) -> int:
-    _log(f"hub starting pid={os.getpid()}")
+def run_hub_foreground(port: Optional[int] = None, lan: Optional[bool] = None, standby: bool = False) -> int:
+    """Serve the hub until stopped. Another hub on the port: exit — or, with `standby` (Antigravity Desktop's sidecar,
+    whose restart policy is «always»), wait and take over when it's gone. Exiting there made Antigravity start the
+    sidecar again and again while a hub from `ensure` (or a user's own watchdog) served the port; and a hub that dies
+    is replaced within seconds instead of after Antigravity's restart delay. A plugin update meanwhile: exit, so
+    Antigravity starts the sidecar on the new code instead of this one taking over with the old."""
+    _log(f"hub starting pid={os.getpid()}" + (" (standby)" if standby else ""))
     watch = _watch_start()
-    cfg = hub_settings()
-    use_lan = cfg["lan"] if lan is None else lan
-    use_port = cfg["port"] if port is None else port
-    bind = "0.0.0.0" if use_lan else "127.0.0.1"
-
     os.makedirs(BROWSER_DIR, exist_ok=True)
-    if use_port != 0:
-        existing = hub_status_live(timeout=1.0)
-        if existing is not None and existing.get("port") == use_port:
-            msg = f"Browser hub already running (pid {existing.get('pid')}) on port {use_port}; exiting."
-            print(msg)
-            _log(f"hub run skipped: {msg}")
+    version = _plugin_version()
+    waiting = False
+    while True:
+        cfg = hub_settings()  # read again after a wait: `lan on|off` may have changed it meanwhile
+        use_lan = cfg["lan"] if lan is None else lan
+        use_port = cfg["port"] if port is None else port
+        bind = "0.0.0.0" if use_lan else "127.0.0.1"
+        busy = ""
+        if use_port != 0:
+            existing = hub_status_live(timeout=1.0)
+            if existing is not None and existing.get("port") == use_port:
+                busy = f"Browser hub already running (pid {existing.get('pid')}) on port {use_port}"
+        srv = None
+        if not busy:
+            if watch is None:  # back from a standby wait: a hang from here on is a start that hangs
+                watch = _watch_start()
+            hub = BrowserHub(bind=bind, port=use_port, lan=use_lan)
+            try:
+                srv = HubHTTPServer((bind, use_port), hub)
+            except OSError as e:
+                if not (e.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", 10048))
+                        or getattr(e, "winerror", 0) in (10048, 10013)):
+                    raise
+                busy = f"Port {use_port} is already in use (another hub may be running)"
+                _log(f"hub run: port {bind}:{use_port} already in use ({e})")
+        if srv is not None:
+            break
+        if not standby:
+            print(f"{busy}; exiting.")
+            _log(f"hub run skipped: {busy}; exiting.")
             return 0
-
-    hub = BrowserHub(bind=bind, port=use_port, lan=use_lan)
-    try:
-        srv = HubHTTPServer((bind, use_port), hub)
-    except OSError as e:
-        if e.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", 10048)) or getattr(e, "winerror", 0) in (10048, 10013):
-            msg = f"Port {use_port} is already in use (another hub may be running); exiting."
-            print(msg)
-            _log(f"hub run skipped: port {bind}:{use_port} already in use ({e})")
+        if watch is not None:  # waiting isn't a start that hangs: no stacks in hub.log
+            _start_done(watch)
+            watch = None
+        if not waiting:
+            waiting = True
+            _log(f"hub standby pid={os.getpid()}: {busy}; taking over when it's gone")
+        if _installed_version() not in ("", version):
+            _log(f"hub standby pid={os.getpid()}: the plugin was updated ({version} → {_installed_version()}); "
+                 "exiting so Antigravity starts the new code")
             return 0
-        raise
+        time.sleep(STANDBY_POLL)
     hub.port = int(srv.server_address[1])
     hub.server = srv
     hub.write_hub_json()
@@ -2197,7 +2252,7 @@ def cmd_hub(args: argparse.Namespace) -> int:
     if sub == "run":
         lan: Optional[bool] = True if args.lan else (False if args.no_lan else None)
         try:
-            return run_hub_foreground(port=args.port, lan=lan)
+            return run_hub_foreground(port=args.port, lan=lan, standby=bool(getattr(args, "standby", False)))
         except Exception:  # a detached hub's stderr goes nowhere: hub.log is the only place the reason can be read
             _log("hub crashed:\n" + traceback.format_exc().rstrip())
             raise
@@ -2330,7 +2385,7 @@ def cmd_pair(args: argparse.Namespace) -> int:
 def cmd_list(args: argparse.Namespace) -> int:
     try:
         ensure_hub()
-        res = api_request("GET", "/api/browsers", timeout=10.0)
+        res = api_request("GET", "/api/browsers", timeout=35.0)
     except Exception as e:
         if args.json:
             _emit_json({"ok": False, "error": str(e)})
@@ -2780,6 +2835,9 @@ def _build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--port", type=int, default=None)
         sp.add_argument("--lan", action="store_true", default=False)
         sp.add_argument("--no-lan", action="store_true", default=False)
+        if name == "run":
+            sp.add_argument("--standby", action="store_true", default=False,
+                            help="another hub serves the port: wait and take over when it's gone (Desktop's sidecar)")
         sp.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     for name in ("stop", "status"):
         sp = hsub.add_parser(name)

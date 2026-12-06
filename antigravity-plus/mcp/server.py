@@ -952,7 +952,7 @@ def _browser_run(argv: List[str], timeout: float = 45.0) -> Tuple[int, Any]:
 
 
 def t_browser_list(args: dict) -> Tuple[int, Any]:
-    return _browser_run(["list"], 20.0)
+    return _browser_run(["list"], 45.0)  # a hub that just started waits up to 25 s for the paired Chrome
 
 
 def t_browser_page(args: dict) -> Tuple[int, Any]:

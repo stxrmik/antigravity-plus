@@ -501,7 +501,8 @@ def language_server(probe: float = 1.5, conversation: bool = False, payload=None
          plugin's MCP server don't);
       2. daemon_servers() whose process is alive and whose /healthz answers — the only way from outside since
          Antigravity 2.34, which hands the token to the server in its environment instead of on its command line;
-      3. the --csrf_token on its command line and the port among its own that answers /healthz (Antigravity ≤ 2.33).
+      3. the --csrf_token on its command line and the port among its own that answers /healthz (Antigravity ≤ 2.33:
+         only where daemon_dir() doesn't exist).
     `probe` is the /healthz timeout in seconds."""
     addr, token = os.environ.get("ANTIGRAVITY_LS_ADDRESS"), os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
     if addr and token:
@@ -511,6 +512,10 @@ def language_server(probe: float = 1.5, conversation: bool = False, payload=None
     for ls in daemon_servers():
         if _alive(ls.pid) and ls_healthy(ls.addr, probe):
             return ls
+    if os.path.isdir(daemon_dir()):
+        # Antigravity 2.34+ made that folder and puts no token on any command line, so a process scan can't find a
+        # server: with Desktop closed it only cost a PowerShell run on Windows (the browser hub asked every 30 s)
+        return None
     for pid, line in processes("language_server"):
         if "--csrf_token" not in line or "antigravity" not in line.lower():
             continue

@@ -286,7 +286,7 @@ win_bsc = json.load(open(os.path.join(tmp_sc, "sidecars", "browser", "sidecar.js
 win_usc = json.load(open(os.path.join(tmp_sc, "sidecars", "usage", "sidecar.json"), encoding="utf-8"))
 check("write_sidecars rewrites python3 sidecar for Windows and leaves node sidecar untouched",
       win_bsc["command"] == "py"
-      and win_bsc["args"] == ["-3", "-X", "utf8", "../../skills/browser/scripts/browser.py", "hub", "run"]
+      and win_bsc["args"] == ["-3", "-X", "utf8", "../../skills/browser/scripts/browser.py", "hub", "run", "--standby"]
       and win_usc["command"] == "node", (win_bsc, win_usc))
 r = install("--modules", "core,nonsense")
 check("an unknown module is refused", r.returncode != 0 and "Unknown module(s): nonsense" in (r.stdout + r.stderr), r.stdout + r.stderr)
