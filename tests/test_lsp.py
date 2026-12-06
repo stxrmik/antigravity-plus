@@ -33,8 +33,15 @@ def states():
     out = []
     for n in sorted(os.listdir(STATE)) if os.path.isdir(STATE) else []:
         if n.endswith(".json"):
-            with open(os.path.join(STATE, n), encoding="utf-8") as f:
-                out.append(json.load(f))
+            for _ in range(40):  # Windows: the daemon may be replacing the file this instant (os.replace) → denied
+                try:
+                    with open(os.path.join(STATE, n), encoding="utf-8") as f:
+                        out.append(json.load(f))
+                    break
+                except PermissionError:
+                    time.sleep(0.05)
+                except FileNotFoundError:
+                    break
     return out
 def alive(pid):
     if os.name == "nt":
